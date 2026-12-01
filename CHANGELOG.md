@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-01
+
 ### Changed
 
 - **`fleetnudge`'s exit codes are split by who must act.** Three different
