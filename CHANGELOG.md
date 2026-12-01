@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-01
+
 ### Changed
 
 - **`fleetboard --full` moved.** It meant "re-run the slow sources" and now

@@ -10,7 +10,7 @@ because the tools are the recovery path after a disk loss and a recovery tool
 that needs a package installed first fails exactly when it is needed.
 """
 
-__version__ = "0.12.2"
+__version__ = "0.13.0"
 
 
 def version_flag(argv=None, prog=None):
