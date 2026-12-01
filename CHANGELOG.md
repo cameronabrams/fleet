@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-01
+
 ### Fixed
 
 - **The arm-time check added in 0.12.0 was documented without the one clause that
