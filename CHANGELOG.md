@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-01
+
 ### Added
 
 - **`scripts/deploy-status.sh`, and `scripts/release.sh` runs it after pushing
