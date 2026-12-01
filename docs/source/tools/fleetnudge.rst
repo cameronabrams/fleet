@@ -37,9 +37,10 @@ action on the line's authority. ``TEXT`` is one line of printable characters, at
 Refused (exit 2): the request will not work as written
 ------------------------------------------------------
 
-Re-running any of these unchanged refuses again. This is the only exit code that
-answers "is the line I mean to send one this tool would ever accept?", which is what
-an arm-time check asks — see :ref:`fleetnudge-exit-codes`.
+Re-running any of these unchanged refuses again — which is what an arm-time check
+wants to know; see :ref:`fleetnudge-exit-codes`. **Note the registration bullet
+below: it makes this code depend on when you ask.** Before :doc:`fleetregister` has
+run for that job, a perfectly good line is refused for the registration alone.
 
 - a name with no ``[colors]`` entry, or one that is ``[parked]`` or ``[retired]``
 - a session whose brief says ``Kind: coordinator`` — **unless** the line is relayed
@@ -271,10 +272,37 @@ red. The guard is now one comparison:
 
 .. code-block:: bash
 
-   # at arm time, with the real TEXT. 2 means the line is wrong and always will be;
-   # anything else is about the session, which is not what we are asking about here.
+   # AFTER fleetregister, never before -- see the warning under it.
+   "$B/fleetregister" "$S" "$J" $$ "what it watches" || exit 1
+
+   # at arm time, with the real TEXT. 2 means this request is wrong and will stay
+   # wrong; anything else is about the session, which is not the question here.
    "$B/fleetnudge" "$S" "$J" "$TEXT" >/dev/null 2>&1
-   [ $? -eq 2 ] && { echo "this watcher's line would never be accepted"; exit 1; }
+   [ $? -eq 2 ] && echo "this watcher's line would never be accepted" >&2
+
+.. warning::
+
+   **Where that check sits is part of the check.** ``no watcher registration for
+   SESSION job JOB`` is itself an exit 2, so the same comparison placed *before*
+   :doc:`fleetregister` refuses to arm every time while reporting that it guards.
+   A watcher that skips the check loses one result; one that always refuses to arm
+   loses the run. Register first, then ask.
+
+   This is why 2 reads "the **request** will not work as written" rather than "the
+   text is bad": the registration is part of the request, and so is the roster. The
+   code answers *would this be accepted as it stands*, and what stands changes.
+
+   Warn rather than exit. A nudge that will be refused is not a reason to abandon a
+   run — the watcher still writes its result where a human can find it, and that
+   ledger is what has delivered the result on every occasion the nudge did not.
+
+   **Test for 2; never test against 0.** Who runs the check decides the *success*
+   code. A watcher's arm-time check usually runs in a shell inside the very session
+   it will later nudge, so a good line answers ``6`` there and ``0`` from anywhere
+   else. ``if ! fleetnudge ...`` fires on every arm. Only the positive comparison
+   against the one code that means *the caller must change something* is stable
+   across both; a caller that genuinely wants "did it get through" asks
+   ``nudgeexit.reached()``.
 
 A caller that only wants *did the content reach its reader* asks
 ``nudgeexit.reached(code)``, which is true for ``0`` and ``6`` and nothing else.

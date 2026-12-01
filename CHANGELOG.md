@@ -30,6 +30,31 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The arm-time check added in 0.12.0 was documented without the one clause that
+  makes it work: it has to run AFTER `fleetregister`.** `no watcher registration
+  for SESSION job JOB` is itself an exit 2, so the same comparison placed before
+  registration refuses to arm every time while printing that it guards — worse
+  than no check at all, since an unchecked line loses one result and a guard that
+  always fires loses the run. The exit-2 bullets and the sentence calling 2 "what
+  an arm-time check asks" were both correct and sat four lines apart with nothing
+  joining them. Both the reference page and the `fleet-upgrade` watcher recipe
+  now carry the ordering, and two tests pin it: an unregistered job with a short
+  line is refused, and the same line is accepted once the job is registered.
+- **Test for 2; never `if ! fleetnudge ...`.** Who runs the check decides the
+  *success* code — a watcher's arm-time check usually runs in a shell inside the
+  session it will later nudge, so a good line answers `6` there and `0` from
+  anywhere else. Testing against zero fires on every arm. Documented, and pinned
+  by a test that runs the same good line from both sides.
+- The `fleet-upgrade` skill promised that an undeliverable nudge "sends the
+  `[notify]` phone push" unconditionally. A fleet with no `[notify]` section gets
+  `no push sent` in the log and nothing else, which is then the only trace; the
+  sentence now says so rather than describing a configured fleet as the only kind.
+- The watcher recipe now warns rather than exits on a doomed nudge: the watcher
+  still writes its result where a human can find it, and exiting trades a late
+  result for no result.
+
 ## [0.12.0] - 2026-12-01
 
 ### Changed

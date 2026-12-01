@@ -775,6 +775,42 @@ class TheExitCodeSaysWhoMustAct(Base):
                             "an unusable pane answered a question about the line")
         self.assertEqual(bad, self.n.nudgeexit.REFUSED)
 
+    def test_an_unregistered_job_is_refused_too_so_the_check_has_a_position(self):
+        """The trap inside the guard above, and why the docs carry a warning.
+
+        `no watcher registration for SESSION job JOB` is itself a REFUSED, so the
+        same comparison placed BEFORE `fleetregister` refuses to arm every time
+        while printing that it guards. A watcher that skips the check loses one
+        result; one that always refuses to arm loses the run. Measured on
+        2026-12-01: unregistered job, twenty-character line, exit 2.
+
+        This is also why the code reads "the REQUEST will not work as written"
+        rather than "the text is bad". The registration is part of the request.
+        """
+        self.assertEqual(self.plan(job="999999"), self.n.nudgeexit.REFUSED)
+        self.register("alpha", "999999")
+        self.assertEqual(self.plan(job="999999"), self.n.nudgeexit.OK,
+                         "the same line is fine once the job is registered")
+
+    def test_the_guard_tests_for_two_rather_than_against_zero(self):
+        """`if ! fleetnudge ...` would fire on every arm, and not for the reason
+        it used to.
+
+        Who runs the check decides the SUCCESS code. A watcher's arm-time check
+        usually runs in a shell inside the very session it will later nudge, so a
+        good line answers 6 there and 0 from anywhere else. Only the positive
+        test against 2 -- the one code that means the caller must change
+        something -- is stable across both.
+        """
+        self.ancestors = {4242}
+        inside = self.plan()
+        self.ancestors = set()
+        outside = self.plan()
+        self.assertEqual({inside, outside},
+                         {self.n.nudgeexit.INFORMED, self.n.nudgeexit.OK})
+        self.assertNotIn(self.n.nudgeexit.REFUSED, (inside, outside))
+        self.assertTrue(all(self.n.nudgeexit.reached(c) for c in (inside, outside)))
+
     def test_no_two_outcomes_share_a_number(self):
         """Structural. Re-using a number is how this started."""
         e = self.n.nudgeexit

@@ -247,10 +247,12 @@ is otherwise noticed only when someone looks (a 13-hour gap, 2026-09-16). On a
 terminal state the watcher calls `fleetnudge`. It types one line, tagged
 `[watcher: <session> job <job>]`, into the session's pane, but only when that pane is
 idle, shows no dialog and has an empty input line. It retries for up to 30 minutes
-while the session is busy. If it still cannot deliver, it sends the `[notify]` phone
-push and exits non-zero. It refuses the coordinator, background and parked sessions,
-and any job with no registration, so **register first**. Every attempt is logged in
-`<state>/nudges.log`.
+while the session is busy. If it still cannot deliver it exits non-zero, and sends the
+`[notify]` phone push **if the fleet has a `[notify]` section**; a fleet without one
+gets `no [notify] in fleet.toml: no push sent` in the log, which is then the only
+trace. Do not plan around a push a fleet has not configured. It refuses the
+coordinator, background and parked sessions, and any job with no registration, so
+**register first**. Every attempt is logged in `<state>/nudges.log`.
 
 The recipe, for one SLURM job or array. Call the fleet tools by absolute path, since
 a unit's PATH has none of them:
@@ -280,16 +282,35 @@ a unit's PATH has none of them:
       sleep 300
     done
 
-**Check the line at arm time, not at 3am.** A watcher's nudge text is usually built
-from a template, and a template that `fleetnudge` will never accept -- over 200
-characters, a stray newline from a captured command -- fails only when the job ends,
-which is the one moment nobody is watching. Run the plan once while arming, and read
-exit 2 and only exit 2: that code means the request will never work as written. Any
-other non-zero is about the session (busy, unverifiable, not there yet) and says
-nothing about the line.
+**Check the line at arm time, not at 3am -- but AFTER `fleetregister`.** A watcher's
+nudge text is usually built from a template, and a template `fleetnudge` will never
+accept -- over 200 characters, a stray newline from a captured command -- fails only
+when the job ends, which is the one moment nobody is watching. Run the plan once while
+arming and read exit 2, which means the request will never work as written. Any other
+non-zero is about the session (busy, unverifiable, not there yet) and says nothing
+about the line.
 
+**The position is part of the check, not a detail of it.** `no watcher registration
+for SESSION job JOB` is itself an exit 2, so the same comparison placed BEFORE
+`fleetregister` refuses to arm every single time, while printing that it is guarding.
+That is worse than no guard: an unchecked line loses one result, and a guard that
+always fires loses the whole run. Register first -- which this recipe does on its
+first line -- and 2 then means what you want it to mean.
+
+    "$B/fleetregister" "$S" "$J" $$ "what it watches" || exit 1
+    # ... and only now:
     "$B/fleetnudge" "$S" "$J" "$TEXT" >/dev/null 2>&1
-    [ $? -eq 2 ] && { echo "that nudge line would never be accepted"; exit 1; }
+    [ $? -eq 2 ] && echo "that nudge line would never be accepted" >> "$PENDING"
+
+**Warn, do not abandon.** A doomed nudge is not a reason to drop the run: the watcher
+still writes its result where a human can find it, and a ledger that says `99 ok / 99
+failed` is what has actually delivered the result every time the nudge did not.
+Exiting here trades a late result for no result.
+
+**Test for 2; never `if ! fleetnudge ...`.** Who runs the check decides the SUCCESS
+code: the arm-time check usually runs in a shell inside the session it will later
+nudge, so a good line answers 6 there and 0 from anywhere else. Testing against zero
+fires on every arm.
 
 Do not match the printed `REFUSED:` text instead. Those sentences are f-strings in
 the tool, so a guard built on one keeps reporting that it guards after a reword.
