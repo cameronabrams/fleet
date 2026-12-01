@@ -30,6 +30,35 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Changed
+
+- **The compact roster reflows into columns instead of truncating to one.**
+  Dropping columns saves *width*; what a short pane runs out of is *height*, so
+  the first version of this view answered the wrong axis — a 41-column ribbon
+  that left 130 columns of a 171-column pane empty and still had to hold
+  sessions back. Width now decides how many columns, height decides how many
+  rows, and the product is how many sessions fit: twenty-three sessions draw in
+  eight rows across three columns instead of twenty-three rows, with nothing
+  held back. The ranking decides the order they fill rather than which ones
+  survive.
+
+  Cells fill down each column, so reading a column top to bottom is reading the
+  ranking in order. Column widths are measured from the data on each draw
+  rather than fixed — a width of 14 for `win` is right on a fleet with a window
+  called `manuscripts` and wastes eight columns on one whose windows are
+  numbered, and the saving buys another column of sessions.
+
+- **`win` is back in the compact view.** It left when this view was a
+  41-column ribbon and there was no width for it. There is now, and it is the
+  column that says where to go. On a pane too narrow for even one full cell it
+  is dropped first, then `ctx`; the name and the state never go.
+
+- **`auto` requires headroom.** The full view is chosen only when it fits with
+  two rows to spare: one for a session the fleet gains, one for a warning line
+  that appears between draws. A 34-row pane holding a 33-line board fit, so
+  `auto` drew it, and it looked exactly like the board that was too tall.
+
+
 ## [0.13.0] - 2026-12-01
 
 ### Changed

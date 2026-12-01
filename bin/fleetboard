@@ -1035,6 +1035,20 @@ def rows_used(lines, cols):
     return n
 
 
+# Rows the full view must have SPARE to be chosen. One for a session the fleet
+# gains -- it grows without telling this board, and the roster is what falls off
+# when it does. One for a warning line that appears between draws: a reboot
+# becoming pending, a watcher dying, a nudge going silent. Both are things that
+# happen while nobody is looking, and both push the bottom of the roster past
+# the fold in a pane that was exactly full.
+#
+# It is also the difference between a board that fits and a board that is
+# comfortable, and the second is what the compact view is for. A 34-row pane
+# holding a 33-line board was the case that prompted this: it fit, so `auto`
+# drew it, and it looked exactly like the board that was too tall.
+HEADROOM = 2
+
+
 def pick_view(forced, configured, is_term, needed, available):
     """Which view to draw: "compact" or "full".
 
@@ -1042,9 +1056,9 @@ def pick_view(forced, configured, is_term, needed, available):
     space there is, and `full` whenever there is no screen to be short of.
 
     `needed` and `available` are row counts and only decide the `auto` case. The
-    test is "does the whole roster fit", not a height threshold: a fleet of six
-    on a 24-row pane fits and should be drawn in full, and the same pane with
-    thirty sessions should not pretend it can.
+    test is "does the whole roster fit, with room to spare", not a height
+    threshold: a fleet of six on a 24-row pane fits and should be drawn in
+    full, and the same pane with thirty sessions should not pretend it can.
     """
     if forced:
         return forced
@@ -1052,7 +1066,7 @@ def pick_view(forced, configured, is_term, needed, available):
         return configured
     if not is_term:
         return "full"
-    return "full" if needed <= available else "compact"
+    return "full" if needed + HEADROOM <= available else "compact"
 
 
 # The statuses this board understands as "quiet, nothing wanted from anyone".
@@ -1069,8 +1083,6 @@ def pick_view(forced, configured, is_term, needed, available):
 # does not get to hide it.
 QUIET = ("idle", "busy", "shell")
 
-# 2 (mark) + 21 (session) + 9 (state) + 6 (ctx) + 2 + 1 (work byte).
-COMPACT_WIDTH = 41
 
 
 def last_activity(cwd, session_id):
@@ -1303,14 +1315,128 @@ def drift_line(facts, tgt):
             f"{C['dim']}, target {tgt}{C['r']}")
 
 
-def print_compact(facts, room, tgt, rows=None):
-    """Session, state, context and the work byte -- and nothing else.
+# Dropped in this order when the width will not take them. `win` goes first: it
+# answers "where do I go", which only matters once you have decided to go. The
+# name and the state never go -- a row that cannot say which session it is, or
+# how it is, is not a row.
+COMPACT_OPTIONAL = ("win", "ctx")
 
-    The columns the full view carries that this one does not: `win`, because a
-    pane address is how you GO somewhere and this view is for knowing whether
-    you need to; `cwd`, which is the widest column on the board and is implied
-    by the session name; `ver`, which becomes `drift_line`; and the work
-    sentence, which becomes one character.
+
+def compact_layout(facts, width):
+    """(fields, cell_width, columns) for the compact roster.
+
+    Widths come from the DATA, measured on this draw, not from constants. A
+    fixed 14 for `win` is right on a fleet with a window called `manuscripts`
+    and wastes eight columns on one whose windows are numbered -- and the point
+    of measuring is that the saving buys another column of sessions.
+
+    The roster REFLOWS rather than truncating, which is the correction to how
+    this view was first built. Dropping columns saves WIDTH; what a short pane
+    runs out of is HEIGHT, so a single narrow ribbon in a 171-column pane left
+    130 columns empty and still could not show the fleet. Three columns of the
+    same cells show all of it in a third of the rows.
+    """
+    fields = ["name", "win", "state", "ctx"]
+    while True:
+        w = compact_widths(facts, fields)
+        cell = cell_width(fields, w)
+        if cell + 2 <= width - 2 or len(fields) == 2:
+            break
+        fields.remove("win" if "win" in fields else "ctx")
+    return fields, w, cell, max(1, (width - 2) // (cell + 2))
+
+
+def compact_widths(facts, fields):
+    """Each field's width, from the longest value this draw will print.
+
+    The header is measured too: a `state` column of nothing but `idle` is still
+    five characters wide, because `state` has to fit over it.
+    """
+    return {k: max([len(COMPACT_HEADINGS.get(k, k))]
+                   + [len(str(f[k])) for f in facts]) for k in fields}
+
+
+def cell_width(fields, w):
+    # mark, then each field and one space, then the work byte.
+    return 1 + sum(w[k] + 1 for k in fields) + 1
+
+
+def compact_cell(f, fields, w):
+    parts = [f["mark"]]
+    for k in fields:
+        v = str(f[k])
+        # `ctx` right, everything else left: it is a magnitude, and magnitudes
+        # are compared down a column by their last digit.
+        parts.append((f"{v:>{w[k]}}" if k == "ctx" else f"{v:<{w[k]}}") + " ")
+    return "".join(parts) + f["work"]
+
+
+# What a field is CALLED on screen, where that differs from the key it is held
+# under. `name` is the key because that is what `claude agents` calls it, and
+# `session` is the heading because that is what the full view has always said --
+# two headings for one column would be the reader's problem, not the code's.
+COMPACT_HEADINGS = {"name": "session"}
+
+
+def compact_header(fields, w):
+    parts = [" "]
+    for k in fields:
+        label = COMPACT_HEADINGS.get(k, k)
+        parts.append((f"{label:>{w[k]}}" if k == "ctx" else f"{label:<{w[k]}}") + " ")
+    return "".join(parts) + "w"
+
+
+def print_grid(shown, fields, w, cell, ncols):
+    """The roster, filled DOWN each column.
+
+    Column-major, so reading a column top to bottom is reading the ranking in
+    order -- the way a newspaper column reads, and the way the single-column
+    version read before there was more than one. Filling across rows would put
+    the three most recent sessions side by side and the fourth under the first,
+    which is an order nobody reads.
+    """
+    # `w` comes IN, measured once by `compact_layout` over every session rather
+    # than over the ones that survived selection. Measuring again here would be
+    # two derivations of one width: the subset is narrower, so the cells would
+    # come out smaller than the layout that chose the column count -- the grid
+    # would fit, and would have had room for a column it did not take.
+    rows = -(-len(shown) // ncols) if shown else 0
+    cols = [shown[i * rows:(i + 1) * rows] for i in range(ncols)] if rows else []
+    head = compact_header(fields, w)
+    print("  " + f"{C['dim']}" + ("  ".join([head] * len(cols))) + f"{C['r']}")
+    for r in range(rows):
+        # Only the cells that EXIST. Column-major filling puts the short
+        # columns last, so an absent cell is always past the end of the row --
+        # there is never a gap to pad across. Appending blanks for them would
+        # put the padding inside the color region, where the trailing
+        # `.rstrip()` cannot reach it, which is how every quiet row in the full
+        # view went out with twenty trailing spaces.
+        line = [c[r] for c in cols if r < len(c)]
+        out = []
+        for i, f in enumerate(line):
+            text = compact_cell(f, fields, w)
+            if i == len(line) - 1:
+                text = text.rstrip()          # nothing follows it to line up with
+            out.append(f"{f['state_color']}{text}{C['r']}")
+        print(("  " + "  ".join(out)).rstrip())
+    return 2 + len(cols) * cell + (len(cols) - 1) * 2 if cols else 2
+
+
+def print_compact(facts, room, tgt, rows=None, width=80):
+    """Session, window, state, context and the work byte, reflowed into columns.
+
+    The columns the full view carries that this one does not: `cwd`, the widest
+    on the board and implied by the session name; `ver`, which becomes
+    `drift_line`; and the work sentence, which becomes one character. `win`
+    stays, because once the roster reflows there is width for it and it is the
+    column that says where to go.
+
+    HEIGHT is what a short pane runs out of, and dropping columns saves width.
+    That is why this reflows: the first version of this view was a 41-column
+    ribbon that left 130 columns of a 171-column pane empty and still had to
+    hold sessions back. The same cells in three columns show the whole fleet in
+    a third of the rows, and the ranking decides the ORDER they fill rather
+    than which ones survive.
     """
     drift = drift_line(facts, tgt)
     # A session whose transcript cannot be read is pinned, so enough of them
@@ -1327,23 +1453,23 @@ def print_compact(facts, room, tgt, rows=None):
     # not sessions, and a reader who asked for twelve rows and got nine would be
     # right to call that a bug. Only the derived budget pays for them, because
     # only it is measured against a real pane.
+    fields, widths, cell, ncols = compact_layout(facts, width)
     if rows is None:
         room -= (1 if drift else 0) + (1 if unranked else 0)
         rows = max(0, room - 1)                        # -1 for the held line
-    shown, held = compact_selection(facts, rows)
+    # Width gives the columns, height gives the rows, and the product is how
+    # many sessions fit. Ranking only has to choose when that product is less
+    # than the fleet -- which on a wide pane it no longer is.
+    shown, held = compact_selection(facts, rows * ncols)
     if drift:
         print(drift)
     if unranked:
         print(unranked)
-    print(f"  {C['dim']}{'session':<22}{'state':<9}{'ctx':>6}  w{C['r']}")
-    for f in shown:
-        print((f"  {f['mark']}{f['name']:<21}"
-               f"{f['state_color']}{f['state']:<9}{C['r']}"
-               f"{f['ctx']:>6}  {f['work']}").rstrip())
+    rule = print_grid(shown, fields, widths, cell, ncols)
     line = held_line(held)
     if line:
         print(line)
-    return COMPACT_WIDTH
+    return rule
 
 
 def work_phrase(f):
@@ -1585,7 +1711,8 @@ def draw(refresh=False, auto=False, show_parked=False, view=None):
     # has been chosen. Letting it decide the view as well would make a reader who
     # set it to steady a short pane find the board switching on them for a
     # different reason than the one they set it for.
-    rule = print_compact(facts, room, tgt, rows=BOARD["compact_rows"] or None) \
+    rule = print_compact(facts, room, tgt, rows=BOARD["compact_rows"] or None,
+                         width=cols) \
         if view == "compact" else print_full(facts, tgt)
 
     # `if`, not the `elif` this was. The parked ROWS live in this block, so while

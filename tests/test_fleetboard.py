@@ -2892,14 +2892,19 @@ class TheCompactViewEndToEnd(unittest.TestCase):
                         "sessionId": "u-g"}}
 
     def test_it_drops_the_columns_it_said_it_would(self):
+        """`win` is NOT among them. It left when this view was a 41-column
+        ribbon; once the roster reflows there is width for it, and it is the
+        column that says where to go."""
         out = self.draw(self.AGENTS)
         header = next(l for l in out.splitlines() if "session" in l and "state" in l)
         self.assertIn("ctx", header)
-        for gone in ("win", "ver", "cwd", "work"):
+        self.assertIn("win", header)
+        for gone in ("ver", "cwd", "work"):
             self.assertNotIn(gone, header, "%r survived into the compact header" % gone)
 
     def test_the_rows_are_in_order_of_last_activity(self):
-        out = self.draw(self.AGENTS)
+        """Narrow enough for one column, so the ranking reads straight down."""
+        out = self.draw(self.AGENTS, cols=46)
         rows = [l.split()[0] for l in out.splitlines()
                 if l.startswith("   ") and l.split() and l.split()[0] in self.AGENTS]
         self.assertEqual(rows, ["alpha", "beta", "gamma"])
@@ -2952,10 +2957,24 @@ class TheCompactViewEndToEnd(unittest.TestCase):
         many = {"s%02d" % i: {"status": "idle", "pid": i, "cwd": "s%02d" % i,
                               "sessionId": "u-%d" % i} for i in range(20)}
         self.last = {n: float(20 - i) for i, n in enumerate(sorted(many))}
-        out = self.draw(many, view="compact", lines=80)
-        rows = [l for l in out.splitlines() if l.startswith("   s")]
+        out = self.draw(many, view="compact", lines=80, cols=46)
+        rows = [l for l in out.splitlines() if l.startswith("   s0")]
         self.assertEqual(len(rows), 3, out)
         self.assertIn("+17 more", out)
+
+    def test_a_wide_pane_holds_nothing_back_that_the_grid_can_show(self):
+        """Width gives the columns, height gives the rows, and the PRODUCT is
+        how many sessions fit. Ranking only has to choose when that product is
+        less than the fleet -- which on a wide pane it no longer is, and a
+        capacity that counted rows alone would hold sessions back with three
+        empty columns beside them."""
+        many = {"s%02d" % i: {"status": "idle", "pid": i, "cwd": "s%02d" % i,
+                              "sessionId": "u-%d" % i} for i in range(20)}
+        self.last = {n: float(20 - i) for i, n in enumerate(sorted(many))}
+        out = self.draw(many, view="compact", lines=20, cols=200)
+        self.assertNotIn("more", out)
+        for n in many:
+            self.assertIn(n, out)
 
     def test_compact_rows_does_not_also_choose_the_view(self):
         """A reader who set it to steady a short pane must not find the board
@@ -3035,3 +3054,149 @@ class NoRowGoesOutPaddedToNothing(unittest.TestCase):
             seen = self.visible(line)
             self.assertEqual(seen, seen.rstrip(), repr(line))
 
+
+
+class TheCompactRosterReflows(unittest.TestCase):
+    """Dropping columns saves WIDTH; what a short pane runs out of is HEIGHT.
+
+    The first compact view answered the wrong axis: a 41-column ribbon in a
+    171-column pane left 130 columns empty and still had to hold sessions back.
+    The same cells in three columns show the whole fleet in a third of the rows.
+    """
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+        self.b.C = dict.fromkeys(self.b.C, "")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def facts(self, n=12, name="s%02d", win="1:w"):
+        return [{"name": name % i, "win": win, "state": "idle", "ctx": "10k",
+                 "work": " ", "mark": " ", "state_color": "", "last": float(n - i)}
+                for i in range(n)]
+
+    def grid(self, facts, width):
+        fields, w, cell, ncols = self.b.compact_layout(facts, width)
+        return ncols, self.at(facts, ncols)
+
+    def at(self, facts, ncols):
+        """The grid at a CHOSEN column count. How many columns a width buys
+        depends on how long this fixture's names happen to be, so a test about
+        the fill order says the count rather than inferring it."""
+        fields, w, cell, _ = self.b.compact_layout(facts, 999)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.b.print_grid(facts, fields, w, cell, ncols)
+        return buf.getvalue().splitlines()
+
+    def test_a_wide_pane_gets_more_columns(self):
+        f = self.facts()
+        one, _ = self.grid(f, 40)
+        few, _ = self.grid(f, 90)
+        many, _ = self.grid(f, 200)
+        self.assertEqual(one, 1)
+        self.assertGreater(few, one)
+        self.assertGreater(many, few)
+
+    def test_more_columns_means_fewer_rows(self):
+        f = self.facts(12)
+        _, narrow = self.grid(f, 40)
+        _, wide = self.grid(f, 200)
+        self.assertLess(len(wide), len(narrow))
+        # Every session still drawn, in both.
+        for rows in (narrow, wide):
+            for x in f:
+                self.assertIn(x["name"], "\n".join(rows))
+
+    def test_it_fills_down_each_column_not_across_rows(self):
+        """Column-major, so reading a column top to bottom is reading the
+        ranking in order. Filling across would put the three most recent side
+        by side and the fourth under the first, which is an order nobody reads.
+        """
+        f = self.facts(6)
+        rows = self.at(f, 3)
+        first = rows[1]                      # rows[0] is the header
+        self.assertIn("s00", first)
+        self.assertIn("s02", first)          # head of the second column
+        self.assertIn("s04", first)
+        self.assertIn("s01", rows[2])        # second of the FIRST column
+
+    def test_the_widths_come_from_the_data(self):
+        """A fixed width for `win` is right on a fleet with a window called
+        `manuscripts` and wastes eight columns on one whose windows are
+        numbered -- and the saving buys another column of sessions."""
+        short = self.b.compact_layout(self.facts(win="1:w"), 120)[3]
+        long_ = self.b.compact_layout(self.facts(win="7:manuscripts"), 120)[3]
+        self.assertGreater(short, long_)
+
+    def test_a_narrow_pane_drops_win_before_the_name(self):
+        """`win` answers "where do I go", which only matters once you have
+        decided to go. The name and the state never go."""
+        wide = self.b.compact_layout(self.facts(), 120)[0]
+        narrow = self.b.compact_layout(self.facts(name="a-rather-long-name-%02d"), 34)[0]
+        self.assertIn("win", wide)
+        self.assertNotIn("win", narrow)
+        self.assertIn("name", narrow)
+        self.assertIn("state", narrow)
+
+    def test_the_last_cell_in_a_row_is_not_padded(self):
+        """Padding a trailing cell puts it inside the color region, where the
+        `.rstrip()` cannot reach -- the same defect the full view had."""
+        rows = self.at(self.facts(7), 3)
+        for line in rows:
+            self.assertEqual(line, line.rstrip(), repr(line))
+
+    def test_a_short_last_column_leaves_no_gap_to_pad_across(self):
+        """Column-major filling puts the short columns LAST, so an absent cell
+        is always past the end of the row."""
+        f = self.facts(7)
+        rows = self.at(f, 3)
+        self.assertEqual(len(rows), 1 + 3)          # header + ceil(7/3)
+        for x in f:
+            self.assertIn(x["name"], "\n".join(rows))
+
+    def test_the_heading_says_session_not_name(self):
+        """`name` is the key because that is what `claude agents` calls it.
+        Two headings for one column would be the reader's problem."""
+        rows = self.at(self.facts(), 2)
+        self.assertIn("session", rows[0])
+        self.assertNotIn("name", rows[0])
+
+    def test_the_cell_is_measured_once_for_both_decisions(self):
+        """`print_grid` takes the widths IN. Measuring again over the shown
+        subset would be two derivations of one width: the subset is narrower,
+        so the cells would come out smaller than the layout that chose the
+        column count."""
+        import inspect
+        src = inspect.getsource(self.b.print_grid)
+        self.assertNotIn("compact_widths", src)
+
+
+class TheFullViewMustFitWithRoomToSpare(unittest.TestCase):
+    """A 34-row pane holding a 33-line board was the case that prompted this:
+    it fit, so `auto` drew it, and it looked exactly like the board that was too
+    tall. A board with no spare rows cannot absorb one more session, or one
+    warning line appearing between draws."""
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def test_exactly_full_is_not_full_enough(self):
+        self.assertEqual(
+            self.b.pick_view(None, "auto", True, needed=20, available=20), "compact")
+
+    def test_room_to_spare_draws_the_whole_table(self):
+        self.assertEqual(
+            self.b.pick_view(None, "auto", True,
+                             needed=20, available=20 + self.b.HEADROOM), "full")
+
+    def test_the_headroom_is_not_a_pipe_threshold(self):
+        """Not a terminal is still always full, however little room is claimed."""
+        self.assertEqual(
+            self.b.pick_view(None, "auto", False, needed=99, available=1), "full")

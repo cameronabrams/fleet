@@ -41,11 +41,17 @@ short enough to select the compact view. A pipe is the *absence* of a terminal,
 not a short one; ``fleetboard > today.txt`` and ``fleetboard | less`` have no
 fold to be cut off at, and the reader scrolls.
 
-The compact view carries ``session``, ``state``, ``ctx`` and one work byte. It
-drops ``win``, because a pane address is how you *go* somewhere and this view is
-for knowing whether you need to; ``cwd``, the widest column on the board and
-implied by the session name; ``ver``, which becomes a one-line count; and the
-work sentence, which becomes one character:
+The test has **headroom**: the full view is chosen only when it fits with two
+rows to spare. One is for a session the fleet gains — it grows without telling
+this board, and the roster is what falls off when it does. One is for a warning
+line that appears between draws: a reboot becoming pending, a watcher dying, a
+nudge going silent. A 34-row pane holding a 33-line board fit, so ``auto`` drew
+it, and it looked exactly like the board that was too tall.
+
+The compact view carries ``session``, ``win``, ``state``, ``ctx`` and one work
+byte, **reflowed into as many columns as the width allows**. It drops ``cwd``,
+the widest column on the board and implied by the session name; ``ver``, which
+becomes a one-line count; and the work sentence, which becomes one character:
 
 .. list-table::
    :header-rows: 1
@@ -73,6 +79,33 @@ report the half the board knows and drop the half it does not.
 Letters and not shapes, because the glyphs worth using (``U+25CF``, ``U+25B2``)
 are East-Asian-Ambiguous width: the column after them lands in a different place
 depending on the terminal and the locale.
+
+Reflowing, not truncating
+-------------------------
+
+**Dropping columns saves width; what a short pane runs out of is height.** The
+first compact view answered the wrong axis — a 41-column ribbon that left 130
+columns of a 171-column pane empty and *still* had to hold sessions back. The
+same cells in three columns show the whole fleet in a third of the rows.
+
+So the roster fills a grid: width decides how many columns, height decides how
+many rows, and the product is how many sessions fit. The ranking decides the
+**order** they fill rather than which ones survive, and on a wide pane nothing
+needs to be held back at all.
+
+Cells fill **down each column**, newspaper-fashion, so reading a column top to
+bottom is reading the ranking in order. Filling across rows would put the three
+most recent sessions side by side and the fourth under the first, which is an
+order nobody reads. Column-major filling also means the short columns are
+always the last ones, so an absent cell is never a gap in the middle of a row.
+
+Column widths are measured **from the data, on each draw**, not fixed. A width
+of 14 for ``win`` is right on a fleet with a window called ``manuscripts`` and
+wastes eight columns on one whose windows are numbered — and the saving buys
+another column of sessions. When even one column will not fit, ``win`` is
+dropped first (it answers "where do I go", which matters only once you have
+decided to go), then ``ctx``. The name and the state never go: a row that
+cannot say which session it is, or how it is, is not a row.
 
 Which rows the compact view keeps
 ---------------------------------
