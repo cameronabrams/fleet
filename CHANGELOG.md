@@ -97,6 +97,10 @@ entries and makes you confirm the bump against this list.
 
 - **`[board]` in `fleet.toml`** — `view`, `compact_rows` (`0` meaning "as many
   as fit") and `color`. This tool's first configuration section.
+  `compact_rows` counts **session rows** and nothing else: the lines the view
+  spends on version drift, unranked sessions and the held count are not
+  sessions, and only the derived budget pays for them, because only it is
+  measured against a real pane.
 
 - **`NO_COLOR` is honored, and `[board] color` can force either way.** The only
   question asked was whether stdout was a terminal, so `NO_COLOR` — which a

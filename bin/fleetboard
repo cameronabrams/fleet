@@ -1303,7 +1303,7 @@ def drift_line(facts, tgt):
             f"{C['dim']}, target {tgt}{C['r']}")
 
 
-def print_compact(facts, room, tgt):
+def print_compact(facts, room, tgt, rows=None):
     """Session, state, context and the work byte -- and nothing else.
 
     The columns the full view carries that this one does not: `win`, because a
@@ -1322,8 +1322,15 @@ def print_compact(facts, room, tgt):
     blind = [f for f in facts if f["last"] is None]
     unranked = (f"  {C['dim']}{len(blind)} session(s) with no readable transcript"
                 f" -- shown regardless, not ranked{C['r']}") if blind else None
-    room -= (1 if drift else 0) + (1 if unranked else 0)
-    shown, held = compact_selection(facts, max(0, room - 1))   # -1 for the held line
+    # `rows`, when set, is the count of SESSION rows and nothing else -- the
+    # lines this view spends on drift, unranked sessions and the held count are
+    # not sessions, and a reader who asked for twelve rows and got nine would be
+    # right to call that a bug. Only the derived budget pays for them, because
+    # only it is measured against a real pane.
+    if rows is None:
+        room -= (1 if drift else 0) + (1 if unranked else 0)
+        rows = max(0, room - 1)                        # -1 for the held line
+    shown, held = compact_selection(facts, rows)
     if drift:
         print(drift)
     if unranked:
@@ -1570,11 +1577,16 @@ def draw(refresh=False, auto=False, show_parked=False, view=None):
     room = max(0, lines - spent)
     view = pick_view(view, BOARD["view"], is_term, len(facts), room)
 
+
     # Each renderer returns the width of its own table, because the parked rule
     # below is drawn against whichever one ran. A 63-column rule under a
     # 39-column roster is how a view stops being compact.
-    rule = print_compact(facts, room, tgt) if view == "compact" \
-        else print_full(facts, tgt)
+    # `compact_rows` applies to the COMPACT roster only, and only after the view
+    # has been chosen. Letting it decide the view as well would make a reader who
+    # set it to steady a short pane find the board switching on them for a
+    # different reason than the one they set it for.
+    rule = print_compact(facts, room, tgt, rows=BOARD["compact_rows"] or None) \
+        if view == "compact" else print_full(facts, tgt)
 
     # `if`, not the `elif` this was. The parked ROWS live in this block, so while
     # the branch above it was live, a single unstamped pane would have taken the

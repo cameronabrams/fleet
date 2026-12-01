@@ -2944,6 +2944,33 @@ class TheCompactViewEndToEnd(unittest.TestCase):
         for n in agents:
             self.assertIn(n, out)
 
+    def test_compact_rows_overrides_the_derived_count(self):
+        """An escape hatch for a terminal whose reported size lies."""
+        self.cfg.close()
+        self.cfg = FakeConfig(toml=BASE_TOML + '\n[board]\ncompact_rows = 3\n')
+        self.b = load_tool("fleetboard")
+        many = {"s%02d" % i: {"status": "idle", "pid": i, "cwd": "s%02d" % i,
+                              "sessionId": "u-%d" % i} for i in range(20)}
+        self.last = {n: float(20 - i) for i, n in enumerate(sorted(many))}
+        out = self.draw(many, view="compact", lines=80)
+        rows = [l for l in out.splitlines() if l.startswith("   s")]
+        self.assertEqual(len(rows), 3, out)
+        self.assertIn("+17 more", out)
+
+    def test_compact_rows_does_not_also_choose_the_view(self):
+        """A reader who set it to steady a short pane must not find the board
+        switching on them for a different reason than the one they set it for."""
+        self.cfg.close()
+        self.cfg = FakeConfig(toml=BASE_TOML + '\n[board]\ncompact_rows = 3\n')
+        self.b = load_tool("fleetboard")
+        many = {"s%02d" % i: {"status": "idle", "pid": i, "cwd": "s%02d" % i,
+                              "sessionId": "u-%d" % i} for i in range(6)}
+        self.last = {n: float(6 - i) for i, n in enumerate(sorted(many))}
+        out = self.draw(many, view=None, lines=80)
+        self.assertIn("cwd", out, "a roster that fits is still drawn in full")
+        for n in many:
+            self.assertIn(n, out)
+
 
 class NoRowGoesOutPaddedToNothing(unittest.TestCase):
     """The last column on a line has nothing to line up with.
@@ -3007,3 +3034,4 @@ class NoRowGoesOutPaddedToNothing(unittest.TestCase):
         for line in buf.getvalue().splitlines():
             seen = self.visible(line)
             self.assertEqual(seen, seen.rstrip(), repr(line))
+
