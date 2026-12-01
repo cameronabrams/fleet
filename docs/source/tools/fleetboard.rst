@@ -163,7 +163,12 @@ The header stamp
 The first line names **which fleet** this is, and carries the **date and the
 time**, not the time alone::
 
-   FLEET abrams  2026-10-13 10:34 EDT   claude 2.1.296 installed
+   abrams  2026-10-13 10:34 EDT   claude 2.1.296 installed
+
+The name is bold, and that is what says it is the title. It carried the word
+``FLEET`` in front of it until 0.13.0 — a noun true of every row below it and of
+the tool itself, in a header that already runs long enough to wrap a narrow
+pane. A label that is never absent carries no information.
 
 A host can run more than one fleet — that is the whole reason ``@fleet`` exists,
 after a second fleet's sessions counted as this one's and ``fleetsnap`` asked for
@@ -178,8 +183,11 @@ would otherwise be two readers of one fact, each with its own fallback.
 
 Two absences, drawn differently::
 
-   FLEET (unnamed)           no [fleet].name and no [mail].fleet
-   FLEET (name unreadable)   fleet.toml would not load
+   fleet (unnamed)           no [fleet].name and no [mail].fleet
+   fleet (name unreadable)   fleet.toml would not load
+
+The noun comes back in both, because with no name it is the only thing saying
+what the parenthesis is about.
 
 They filter **identically** — :func:`fleet.panes.belongs` gets ``None`` either way
 and excludes nothing — so the screen is the only place the difference can appear.

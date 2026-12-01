@@ -690,6 +690,17 @@ class TheHeaderNamesTheFleet(unittest.TestCase):
     def test_the_name_is_on_the_top_line(self):
         self.assertIn("testfleet", self.head())
 
+    def test_the_noun_is_not_shouted_beside_it(self):
+        """`FLEET abrams` shouted a word true of every row below it and of the
+        tool itself, in a header that already runs long enough to wrap a narrow
+        pane. A label that is never absent carries no information; bold is what
+        says this is the title."""
+        self.assertNotIn("FLEET", self.head())
+        # The NAME first, with nothing before it. `assertNotIn("fleet ")` is not
+        # the check: this fixture's fleet is called `testfleet`, so that passes
+        # or fails on the name rather than on the noun.
+        self.assertTrue(self.head().strip().startswith("testfleet"), self.head())
+
     def test_an_unnamed_fleet_says_so_rather_than_leaving_a_gap(self):
         """A bare `FLEET` is what this looked like before the name was added, so
         it reads as a board that does not mention the name rather than as a fleet
@@ -701,6 +712,9 @@ class TheHeaderNamesTheFleet(unittest.TestCase):
             alpha = "green"
             """)
         self.assertIn("(unnamed)", self.head())
+        # The noun comes BACK here, because with no name it is the only thing
+        # saying what the parenthesis is about.
+        self.assertIn("fleet", self.head())
 
     def test_a_name_that_could_not_be_read_is_not_a_fleet_without_one(self):
         """The two filter identically -- `belongs` gets None either way and
@@ -948,7 +962,7 @@ class PendingUpdatesAreASourceLikeAnyOther(unittest.TestCase):
         """It is true NOW and it ends every session on the machine, which makes
         it a fact about the fleet rather than about a package list."""
         out = self.draw(self.fresh(total=5, reboot_needed=True))
-        head = [l for l in out.splitlines() if "FLEET" in l][0]
+        head = out.splitlines()[1]
         self.assertIn("REBOOT NEEDED", head)
 
     def test_no_reboot_flag_when_none_is_needed(self):
@@ -967,7 +981,7 @@ class PendingUpdatesAreASourceLikeAnyOther(unittest.TestCase):
                         kernel=("pending", {"running": "7.2.11-1-default",
                                             "newest": "7.2.14-1-default",
                                             "since": time.time() - 3 * 86400}))
-        head = [l for l in out.splitlines() if "FLEET" in l][0]
+        head = out.splitlines()[1]
         self.assertIn("REBOOT NEEDED", head)
         # Trimmed to the part that differs: the `-1-default` tail is identical and
         # this header already runs long enough to wrap a narrow pane.
@@ -981,7 +995,7 @@ class PendingUpdatesAreASourceLikeAnyOther(unittest.TestCase):
         out = self.draw(self.fresh(total=5),
                         kernel=("pending", {"running": "a", "newest": "b",
                                             "since": time.time() - 72 * 3600}))
-        head = [l for l in out.splitlines() if "FLEET" in l][0]
+        head = out.splitlines()[1]
         self.assertIn("waiting 72h", head)
 
     def test_a_pending_kernel_with_no_timestamp_still_flags(self):
@@ -1003,7 +1017,7 @@ class PendingUpdatesAreASourceLikeAnyOther(unittest.TestCase):
                                             "newest": "7.2.14-1-default",
                                             "since": time.time() - 86400}))
         self.assertNotIn("updates:", out, "no source was configured")
-        head = [l for l in out.splitlines() if "FLEET" in l][0]
+        head = out.splitlines()[1]
         self.assertIn("REBOOT NEEDED", head)
         self.assertIn("kernel 7.2.11 -> 7.2.14", head)
 
@@ -1013,7 +1027,7 @@ class PendingUpdatesAreASourceLikeAnyOther(unittest.TestCase):
         to report. Absence is rendered `?`, never as a pass."""
         out = self.draw(self.fresh(total=5, reboot_needed=False),
                         kernel=("unknown", {"error": "no kernel image found"}))
-        head = [l for l in out.splitlines() if "FLEET" in l][0]
+        head = out.splitlines()[1]
         self.assertIn("kernel: ?", head)
         self.assertNotIn("REBOOT NEEDED", head)
 
@@ -1024,14 +1038,14 @@ class PendingUpdatesAreASourceLikeAnyOther(unittest.TestCase):
                                             "newest": "9.1.5.1-microsoft-standard-WSL2",
                                             "since": time.time() - 86400,
                                             "wsl": True, "remedy": "wsl --shutdown"}))
-        head = [l for l in out.splitlines() if "FLEET" in l][0]
+        head = out.splitlines()[1]
         self.assertIn("kernel 9.1.2.1 -> 9.1.5.1", head)
         self.assertIn("; wsl --shutdown)", head)
 
     def test_an_unreadable_wsl_image_says_why(self):
         out = self.draw(kernel=("unknown", {"running": "9.1.2.1-microsoft-standard-WSL2",
                                             "wsl": True, "error": "unreadable"}))
-        head = [l for l in out.splitlines() if "FLEET" in l][0]
+        head = out.splitlines()[1]
         self.assertIn("kernel: ? (WSL kernel image unreadable)", head)
 
     def test_an_ordinary_unknown_kernel_does_not_blame_wsl(self):
@@ -1049,7 +1063,7 @@ class PendingUpdatesAreASourceLikeAnyOther(unittest.TestCase):
         out = self.draw(self.fresh(total=5, reboot_needed=False),
                         kernel=("current", {"running": "7.2.11-1-default",
                                             "newest": "7.2.11-1-default"}))
-        head = [l for l in out.splitlines() if "FLEET" in l][0]
+        head = out.splitlines()[1]
         self.assertIn("kernel 7.2.11-1-default", head)
         self.assertNotIn("REBOOT NEEDED", out)
 
@@ -1060,7 +1074,7 @@ class PendingUpdatesAreASourceLikeAnyOther(unittest.TestCase):
         out = self.draw(self.fresh(total=5, reboot_needed=False),
                         kernel=("current", {"running": "7.2.11-1-default"}))
         self.assertNotIn("REBOOT", out)
-        self.assertNotIn("!", [l for l in out.splitlines() if "FLEET" in l][0])
+        self.assertNotIn("!", out.splitlines()[1])
 
     def test_a_failed_check_still_reports_a_reboot(self):
         """The opposite of what this board first did, and the fix came from
@@ -2041,7 +2055,7 @@ class AnAlarmNothingCanClearIsHowATrueOneGetsMissed(unittest.TestCase):
     # -- what the header does with it -----------------------------------------
 
     def head(self, out):
-        return [l for l in out.splitlines() if "FLEET" in l][0]
+        return out.splitlines()[1]
 
     def draw(self, doc, kernel=("current", {"running": "7.3.1-1-default"}),
              rebooted=False):
@@ -2929,3 +2943,67 @@ class TheCompactViewEndToEnd(unittest.TestCase):
         self.assertIn("30 session(s)", out)
         for n in agents:
             self.assertIn(n, out)
+
+
+class NoRowGoesOutPaddedToNothing(unittest.TestCase):
+    """The last column on a line has nothing to line up with.
+
+    The full view padded `cwd` to its full width whether or not a work phrase
+    followed, and that padding sits INSIDE the dim region -- so the trailing
+    `.rstrip()` reached the two separator spaces after the reset and not the
+    twenty before it. Every quiet row went out with a run of trailing spaces,
+    which `git diff`, `grep` and a copy-paste all keep.
+    """
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+        # COLORED, deliberately, and asserted on the visible text. Blanking the
+        # palette is what hides this defect: with no escape codes the trailing
+        # `.rstrip()` reaches the padding and every row comes out clean, so the
+        # first draft of this class passed in the breakroom with the fix removed.
+        self.b.C = dict(self.b.C, dim="\033[2m", r="\033[0m")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    @staticmethod
+    def visible(line):
+        from fleet.panes import strip_escapes
+        return strip_escapes(line)
+
+    def rows(self, jobs_by=None, jobs_known=True):
+        agents = {"alpha": {"status": "idle", "pid": 11, "cwd": "/home/u/repo",
+                            "sessionId": "u-a"}}
+        facts = self.b.session_facts(["alpha"], {}, agents, None,
+                                     jobs_by or {}, jobs_known, "2.0.0", [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.b.print_full(facts, "2.0.0")
+        return buf.getvalue().splitlines()[1:]
+
+    def test_a_quiet_row_does_not_end_in_spaces(self):
+        for line in self.rows():
+            seen = self.visible(line)
+            self.assertEqual(seen, seen.rstrip(), repr(line))
+
+    def test_the_column_is_still_padded_when_work_follows_it(self):
+        """Alignment is a property of a column that has a neighbor. Dropping the
+        padding outright would make the work column ragged."""
+        jobs = {"alpha": [{"job": "1", "tasks": 4, "owner": "alpha",
+                           "watched_by": ["alpha"], "watched": True}]}
+        line = self.visible(self.rows(jobs_by=jobs)[0])
+        self.assertIn("job(s)", line)
+        self.assertIn("/home/u/repo ", line, "the cwd column lost its padding")
+
+    def test_a_compact_row_does_not_end_in_spaces_either(self):
+        agents = {"alpha": {"status": "idle", "pid": 11, "cwd": "/home/u/repo",
+                            "sessionId": "u-a"}}
+        facts = self.b.session_facts(["alpha"], {}, agents, None, {}, True,
+                                     "2.0.0", [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.b.print_compact(facts, 10, "2.0.0")
+        for line in buf.getvalue().splitlines():
+            seen = self.visible(line)
+            self.assertEqual(seen, seen.rstrip(), repr(line))

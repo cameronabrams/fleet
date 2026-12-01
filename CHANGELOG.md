@@ -107,6 +107,21 @@ entries and makes you confirm the bump against this list.
   They were a single print loop; the cheapest way to get a board that
   contradicts itself is to let each view ask the sources again.
 
+### Fixed
+
+- **The header no longer shouts `FLEET`.** It is the fleet's name, bold, and
+  nothing else — the noun was true of every row below it and of the tool
+  itself, in a header that already runs long enough to wrap a narrow pane, and
+  a label that is never absent carries no information. It comes back for
+  `fleet (unnamed)` and `fleet (name unreadable)`, where it is the only thing
+  saying what the parenthesis is about.
+- **Rows no longer go out padded to nothing.** The full view padded `cwd` to
+  its full width whether or not a work phrase followed, and that padding sits
+  *inside* the dim region — so the trailing `.rstrip()` reached the two
+  separator spaces after the reset and not the twenty before it. Every quiet
+  row carried a run of trailing spaces that `git diff`, `grep` and a
+  copy-paste all keep.
+
 
 ## [0.12.2] - 2026-12-01
 
