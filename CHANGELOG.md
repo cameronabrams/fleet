@@ -30,6 +30,30 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Added
+
+- **`scripts/deploy-status.sh`, and `scripts/release.sh` runs it after pushing
+  the tag.** A deploy checkout — a linked worktree nothing edits, which is how
+  the `fleetmail` timer is given a copy of the tools that cannot be a file
+  somebody is halfway through saving — never moves forward on its own, and
+  `fleetmail timer`'s warning cannot see a stale one: that asks whether a copy
+  has been *edited*, never whether it has been left *behind*. The release now
+  prints where every deploy sits, which is the one moment the answer changes and
+  somebody is already reading the output. It cannot fail a release: by then the
+  tag is pushed, and a deploy left behind is a command to run rather than a
+  release to take back.
+
+  It reports a worktree that is on a **branch** rather than detached (a branch
+  moves under a deploy and nothing says when it did), and one whose directory is
+  **gone** — an unreadable copy is not a copy that is fine. A deploy that is
+  *ahead* of the tag being asked about is not an alarm and does not get a
+  `checkout` offering to move it backwards.
+
+  The check needs no fetch and no configuration, because a deploy checkout is the
+  **same repository**: a linked worktree shares the object store and the refs,
+  and only the checked-out commit differs. `git worktree list` is therefore the
+  whole roster, on any machine.
+
 ## [0.12.1] - 2026-12-01
 
 ### Fixed

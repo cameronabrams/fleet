@@ -208,6 +208,24 @@ echo ""
 echo "Done. release.yaml will re-run the suite and create the GitHub Release."
 echo "  https://github.com/cameronabrams/fleet/releases/tag/v$VERSION"
 
+# ── Where the deployed copies sit ─────────────────────────────────────────────
+#
+# A deploy checkout is a linked worktree nothing edits, which is how an
+# unattended caller -- the fleetmail timer -- is given a copy of the tools that
+# cannot be a file someone is halfway through saving. Nothing moves one forward,
+# and the dirty check in `fleetmail timer` cannot see a stale one: it asks
+# whether a copy has been EDITED, never whether it has been left BEHIND.
+#
+# Here, because a release is the only moment at which the answer changes and
+# somebody is already reading the output. NON-FATAL: the tag is pushed and the
+# release is out, and a deploy left behind is a command to run, not a release to
+# take back.
+if [ -x scripts/deploy-status.sh ]; then
+    echo ""
+    echo "Deployed checkouts of this repository:"
+    scripts/deploy-status.sh "v$VERSION" || true
+fi
+
 # ── Tell the other fleets ─────────────────────────────────────────────────────
 #
 # A clone is invisible. git registers nothing when someone clones, GitHub keeps

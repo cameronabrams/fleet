@@ -377,13 +377,24 @@ It warns when the copy it is about to name has uncommitted changes, or is not a
 checkout git can read — unknown warns the same as dirty, because a wrong "clean" is
 what puts a timer on a working tree. It warns; it does not refuse.
 
-**Move the deploy checkout forward at each release.** Nothing does it for you and
-nothing warns about it: the dirty check above asks whether that copy has been
-*edited*, never whether it has been left *behind*. A detached checkout sits at
-whatever commit it was created at, indefinitely, while the branch moves::
+**Move the deploy checkout forward at each release.** Nothing does it *for* you:
+the dirty check above asks whether that copy has been *edited*, never whether it
+has been left *behind*, and a detached checkout sits at whatever commit it was
+created at, indefinitely, while the branch moves::
 
-   git -C <deploy-dir> log -1 --format='%h %d'     # what is deployed
-   git -C <deploy-dir> fetch && git -C <deploy-dir> checkout --detach <tag>
+   scripts/deploy-status.sh                        # every deploy, and where it sits
+   git -C <deploy-dir> checkout --detach <tag>
+
+``scripts/release.sh`` runs that check after pushing the tag and prints the answer
+beside the release, which is the one moment the answer changes and somebody is
+already reading. It cannot fail a release: by then the tag is pushed, and a deploy
+left behind is a command to run rather than a release to take back.
+
+Note that the deploy checkout is **the same repository**, not a second one. A
+linked worktree shares the object store and the refs; only the checked-out commit
+differs. So the question is never "are these two repos in sync" — it is "at which
+commit is each copy of this one repo", which needs no fetch to answer, and which
+is why ``deploy-status.sh`` can answer it for every deploy at once.
 
 The pin exists so a timer firing every few minutes never executes a file somebody
 is in the middle of editing. That argues for *tested*, not for *old* — so it
