@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-01
+
 ### Fixed
 
 - **`fleetwatch`'s count of mail that needs a human could not reach zero.** The
