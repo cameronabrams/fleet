@@ -30,6 +30,84 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Changed
+
+- **`fleetboard --full` moved.** It meant "re-run the slow sources" and now
+  means "draw the full view"; the old behavior is **`--refresh`**. A board with
+  two views cannot have two meanings for that word, and the layout one is what a
+  reader guesses. The change is visible rather than silent: the footer has
+  always printed the age of the cluster and context sources, so a `--full` typed
+  from muscle memory says `as of 4m ago` where it used to say `as of 0s ago`.
+- **`fleetboard` now rejects an argument it does not recognize**, and answers
+  `-h`. It parsed `sys.argv` by hand and silently ignored everything else, so a
+  typo'd flag did nothing and reported that it had done nothing.
+- **`fleetboard`'s `--json` cache carries a `watchers` key**, and job rows carry
+  `watched_by` rather than only the `watched` boolean they were reduced to. A
+  cache written before this has no off-cluster half, and the work byte reads `?`
+  for every session until the next refresh rather than reading "no work" — a
+  field that was never written must not read as a field written false.
+
+### Added
+
+- **A compact view, chosen from the terminal height at the moment of the draw.**
+  The board was 32 lines in a 34-row pane with nine of twenty-four panes at or
+  under 34 rows, and narrowing columns saves nothing worth having: twenty-four
+  sessions are twenty-four rows either way. The compact view carries `session`,
+  `state`, `ctx` and one work byte, ranks by last activity, and says how many
+  sessions it held back and how quiet the quietest was.
+
+  `--compact`, `--full` and `--view` force it; `[board] view` sets the default.
+  Output that is not going to a terminal is always full:
+  `shutil.get_terminal_size` answers an `(80, 24)` fallback when there is no
+  terminal, which is indistinguishable from a real 80x24 one — and **a pipe is
+  the absence of a terminal, not a short one.**
+
+- **A work byte with five states**, not four: blank for no watcher
+  registration, `c` for cluster, `l` for local, `b` for both, and `?` for
+  unclassified work or a source that could not answer. It is watcher-based,
+  which is a different question from the full view's owner-attributed work
+  column. Letters and not shapes: `U+25CF` and `U+25B2` are
+  East-Asian-Ambiguous width, so the column after them lands in a different
+  place depending on the terminal and the locale.
+
+- **Ranking by last activity.** `claude agents --json` carries no activity
+  timestamp — `cwd`, `kind`, `name`, `pid`, `sessionId`, `startedAt`, `status` —
+  so the rank comes from the modification time of the session's transcript, one
+  `stat` per session, with both halves of the path taken from the agent listing
+  the board has already read. Measured across a live fleet of twenty-three: a
+  clean break at eighteen sessions inside 75 minutes and five over a day.
+
+  A session whose transcript cannot be read ranks `None`, never zero, and is
+  pinned rather than dropped. Zero is the oldest possible answer and this view
+  is cut from the oldest end, so an unknown rendered as zero is absence sorted
+  off the screen.
+
+- **Three pins the compact view never drops**, ahead of recency: a state that is
+  not one of the quiet ones, known live work, and an unknown last activity. The
+  state rule is written as what is *quiet* rather than as what is interesting,
+  deliberately — matching the string `waiting` would have shipped a check that
+  selects nothing on a fleet where that status never appears, and says nothing
+  while it does so. There is no `waiting` in `claude agents --json` on this
+  machine today; there is `idle`, `busy` and `shell`. An unrecognized state is
+  news by the same doctrine that renders absence as `?`.
+
+  A pin is a promise: more pinned rows than room draws all of them and lets the
+  board be taller than the pane. Dropping a waiting session to respect a height
+  is the trade this view exists to avoid.
+
+- **`[board]` in `fleet.toml`** — `view`, `compact_rows` (`0` meaning "as many
+  as fit") and `color`. This tool's first configuration section.
+
+- **`NO_COLOR` is honored, and `[board] color` can force either way.** The only
+  question asked was whether stdout was a terminal, so `NO_COLOR` — which a
+  reader sets once for every tool they own — did nothing here, and keeping the
+  codes through a pipe for `less -R` was impossible.
+
+- **`session_facts`**, one record per session, from which both views render.
+  They were a single print loop; the cheapest way to get a board that
+  contradicts itself is to let each view ask the sources again.
+
+
 ## [0.12.2] - 2026-12-01
 
 ### Added

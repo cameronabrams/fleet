@@ -9,7 +9,7 @@ Both regressions pinned here are of one kind -- a source that fails must reach
 the screen as unknown. That is the board's own stated rule, and it was broken in
 two places on arrival.
 """
-import contextlib, datetime, io, json, os, textwrap, time, unittest
+import contextlib, datetime, io, json, os, tempfile, textwrap, time, unittest
 from unittest import mock
 from fleet import mailstat
 from tests.support import APP, BASE_TOML, FakeConfig, load_tool
@@ -43,7 +43,7 @@ class SourceFailureIsNeverAPass(unittest.TestCase):
         as a blank work column for every session: a calm fleet. `cluster_ok` is a
         field in `--json`; a banner is not."""
         with self.watch_json({"cluster_ok": False, "jobs": []}):
-            jobs, notes = self.b.jobs_and_notes()
+            jobs, _watchers, notes = self.b.jobs_and_notes()
         self.assertIsNone(jobs, "a failed cluster query must be UNKNOWN, not []")
         self.assertTrue(any("UNKNOWN" in n["text"] for n in notes), notes)
         self.assertEqual([n["level"] for n in notes], [self.b.UNKNOWN],
@@ -53,8 +53,9 @@ class SourceFailureIsNeverAPass(unittest.TestCase):
         with self.watch_json({"cluster_ok": True,
                               "jobs": [{"job": "1", "tasks": 4, "owner": "a",
                                         "watched_by": []}]}):
-            jobs, notes = self.b.jobs_and_notes()
-        self.assertEqual(jobs, [{"job": "1", "tasks": 4, "owner": "a", "watched": False}])
+            jobs, _watchers, notes = self.b.jobs_and_notes()
+        self.assertEqual(jobs, [{"job": "1", "tasks": 4, "owner": "a",
+                                       "watched_by": [], "watched": False}])
         self.assertEqual(notes, [{"text": "live work with no watcher",
                                   "level": self.b.FLEET, "who": "a"}],
                          "the owner arms the watcher, so the note names the owner")
@@ -67,7 +68,7 @@ class SourceFailureIsNeverAPass(unittest.TestCase):
         with self.watch_json({"cluster_ok": True, "jobs": [],
                               "finished_watchers": [{"session": "s", "job": "9",
                                                      "_states": "FAILED"}]}):
-            _, notes = self.b.jobs_and_notes()
+            _, _watchers, notes = self.b.jobs_and_notes()
         self.assertEqual(notes, [{"text": "job 9 ended FAILED",
                                   "level": self.b.FLEET, "who": "s"}], notes)
 
@@ -76,12 +77,12 @@ class SourceFailureIsNeverAPass(unittest.TestCase):
         with self.watch_json({"cluster_ok": True, "jobs": [],
                               "finished_watchers": [{"session": "s", "job": "9",
                                                      "_states": "COMPLETED"}]}):
-            _, notes = self.b.jobs_and_notes()
+            _, _watchers, notes = self.b.jobs_and_notes()
         self.assertEqual(notes, [])
 
     def test_an_unreadable_source_is_unknown(self):
         with mock.patch.object(self.b, "run_json", lambda *a, **k: None):
-            jobs, notes = self.b.jobs_and_notes()
+            jobs, _watchers, notes = self.b.jobs_and_notes()
             self.assertIsNone(jobs)
             self.assertIsNone(self.b.context())
 
@@ -255,7 +256,7 @@ class CacheIsEvidenceNotTruth(unittest.TestCase):
                                                             "ctx": {}, "notes": []}), \
              mock.patch.object(self.b, "panes", lambda: {}), \
              mock.patch.object(self.b, "agents", lambda: {}):
-            self.b.draw(full=False, auto=True)
+            self.b.draw(refresh=False, auto=True)
         self.assertEqual(called, [1], "a stale cache under --watch must be refreshed")
 
 
@@ -1252,11 +1253,11 @@ class AFailedClusterQueryCarriesItsLength(unittest.TestCase):
         """Just the sentences. The audience of this one note is fixed and is
         asserted on its own below, so every length case need not repeat it."""
         with mock.patch.object(self.b, "run_json", lambda *a, **k: payload):
-            return [n["text"] for n in self.b.jobs_and_notes()[1]]
+            return [n["text"] for n in self.b.jobs_and_notes()[2]]
 
     def levels(self, payload):
         with mock.patch.object(self.b, "run_json", lambda *a, **k: payload):
-            return [n["level"] for n in self.b.jobs_and_notes()[1]]
+            return [n["level"] for n in self.b.jobs_and_notes()[2]]
 
     def test_an_outage_is_an_unknown_and_not_an_alarm(self):
         """Nobody at this keyboard brings a cluster back, and the sentence
@@ -1395,14 +1396,14 @@ class NoClusterConfigured(unittest.TestCase):
              mock.patch.object(self.b.versions, "target", lambda *a, **k: ("2.1.303", "/v")):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                self.b.draw(full=True)
+                self.b.draw(refresh=True)
         return buf.getvalue()
 
     def test_fleetwatch_is_still_asked_and_its_warnings_kept(self):
         """Skipping it would blank the work column just as well, and silently
         drop every warning that needs no cluster -- a dead watcher among them."""
         with mock.patch.object(self.b, "run_json", self.run_json):
-            jobs, notes = self.b.jobs_and_notes()
+            jobs, _watchers, notes = self.b.jobs_and_notes()
         self.assertIn("fleetwatch", self.calls)
         self.assertEqual(jobs, [], "no cluster declared: no work, not None")
         self.assertEqual([(n["text"], n["level"], n["who"]) for n in notes],
@@ -1423,7 +1424,7 @@ class NoClusterConfigured(unittest.TestCase):
         """Written by a board that predates `cluster` in the cache: it says
         nothing about the cluster, so it must not be read as "none configured"."""
         lines = self.b.cache_lines({"at": time.time(), "jobs": None, "notes": []},
-                                   full=True, auto=False)
+                                   refresh=True, auto=False)
         self.assertIn("cluster + context as of", lines[0])
 
     def test_a_cluster_added_under_watch_is_picked_up(self):
@@ -1479,7 +1480,7 @@ class AConfigEditedMidWatchMustNotEndTheBoard(unittest.TestCase):
     def test_refreshing_the_cache_survives_a_malformed_config(self):
         """The path that actually runs during `--watch`."""
         self.break_config()
-        with mock.patch.object(self.b, "jobs_and_notes", lambda: (None, [])), \
+        with mock.patch.object(self.b, "jobs_and_notes", lambda: (None, None, [])), \
              mock.patch.object(self.b, "context", lambda: None):
             c = self.b.refresh_cache()
         self.assertIsNone(c["cluster"])
@@ -2473,3 +2474,458 @@ class AWarningIsPaintedByWhoseItIs(unittest.TestCase):
                 line = self.b.note_line(junk)
                 self.assertEqual(line.count("\n"), 0)
                 self.assertIn("<RED>", line)
+
+
+class APipeIsTheAbsenceOfATerminal(unittest.TestCase):
+    """`shutil.get_terminal_size` answers (80, 24) when there is no terminal,
+    which is indistinguishable from a real 80x24 one -- and 24 lines is short
+    enough to select the compact view. So `fleetboard > today.txt` and
+    `fleetboard | less` would have been silently shortened, losing rows to a
+    fold that does not exist in a file."""
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def test_terminal_reports_whether_there_is_one(self):
+        with mock.patch("sys.stdout.isatty", lambda: False):
+            self.assertFalse(self.b.terminal()[2])
+        with mock.patch("sys.stdout.isatty", lambda: True):
+            self.assertTrue(self.b.terminal()[2])
+
+    def test_not_a_terminal_is_always_the_full_view(self):
+        """Even when the fallback size would select compact."""
+        self.assertEqual(
+            self.b.pick_view(None, "auto", False, needed=99, available=1), "full")
+
+    def test_a_short_terminal_that_fits_is_still_full(self):
+        """The test is "does the roster fit", not a height threshold. Six
+        sessions on a 24-row pane fit."""
+        self.assertEqual(
+            self.b.pick_view(None, "auto", True, needed=6, available=10), "full")
+
+    def test_a_roster_that_does_not_fit_goes_compact(self):
+        self.assertEqual(
+            self.b.pick_view(None, "auto", True, needed=24, available=10), "compact")
+
+    def test_the_flag_outranks_the_configuration_and_the_size(self):
+        self.assertEqual(
+            self.b.pick_view("full", "compact", True, needed=99, available=1), "full")
+        self.assertEqual(
+            self.b.pick_view("compact", "full", True, needed=1, available=99), "compact")
+
+    def test_the_configuration_outranks_the_size(self):
+        self.assertEqual(
+            self.b.pick_view(None, "compact", True, needed=1, available=99), "compact")
+        self.assertEqual(
+            self.b.pick_view(None, "full", True, needed=99, available=1), "full")
+
+
+class TheBudgetCountsScreenRowsNotLines(unittest.TestCase):
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def test_a_long_line_wraps_into_more_than_one_row(self):
+        """The header carries the installed version, the target, the kernel and
+        a reboot warning when there is one. Counting it as one row overruns the
+        budget by exactly the number of warnings currently up -- worst when it
+        matters most."""
+        self.assertEqual(self.b.rows_used(["x" * 100], 40), 3)
+        self.assertEqual(self.b.rows_used(["x" * 40], 40), 1)
+        self.assertEqual(self.b.rows_used(["x" * 41], 40), 2)
+
+    def test_an_embedded_newline_is_two_rows(self):
+        """The header is built as one string that STARTS with a newline."""
+        self.assertEqual(self.b.rows_used(["\nhello"], 80), 2)
+
+    def test_escapes_are_not_width(self):
+        """They are bytes in the string and no width on the screen.
+
+        Measured at a width where it CHANGES the answer. The first draft asked
+        this at 80 columns of a 3-character word, where a dozen bytes of escape
+        fit under the fold either way -- it passed in the breakroom with the
+        stripping removed. A test for "X is not counted" has to be taken where
+        counting X would carry it past the edge."""
+        painted = "\033[31m" + "x" * 8 + "\033[0m"     # 8 wide, 17 bytes
+        self.assertEqual(self.b.rows_used([painted], 10), 1)
+        self.assertEqual(self.b.rows_used(["x" * 8], 10), 1)
+
+    def test_an_empty_line_still_occupies_one(self):
+        self.assertEqual(self.b.rows_used([""], 80), 1)
+
+
+class TheWorkByteSaysWhatIsBeingSupervised(unittest.TestCase):
+    """Five states, not four. `work_kind` has a third kind -- `unclassified` --
+    and the sources can fail, and neither of those is "nothing running"."""
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def test_the_five_states(self):
+        wb = self.b.work_byte
+        self.assertEqual(wb(False, False, False, True), " ")
+        self.assertEqual(wb(True, False, False, True), "c")
+        self.assertEqual(wb(False, True, False, True), "l")
+        self.assertEqual(wb(True, True, False, True), "b")
+        self.assertEqual(wb(False, False, False, False), "?")
+
+    def test_unclassified_wins_over_what_is_known(self):
+        """The board cannot say whether that work is still running. A `c` beside
+        it would report the half it knows and drop the half it does not."""
+        self.assertEqual(self.b.work_byte(True, True, True, True), "?")
+
+    def test_it_is_a_letter_and_not_a_shape(self):
+        """`*` and a filled circle read better in a mock-up, but U+25CF and
+        U+25B2 are East-Asian-Ambiguous width: the column after them lands in a
+        different place depending on the terminal and the locale."""
+        for a in (True, False):
+            for b_ in (True, False):
+                byte = self.b.work_byte(a, b_, False, True)
+                self.assertEqual(len(byte), 1)
+                self.assertLess(ord(byte), 128, repr(byte))
+
+
+class AnOlderCacheMustNotReadAsNoWork(unittest.TestCase):
+    """The schema-skew rule, applied to this board's own cache. A cache written
+    before it carried `watchers` has no off-cluster half, and a field that was
+    never written must not read as a field that was written false -- that is the
+    defect a deploy eight releases behind wrote into the delivery index on
+    2026-12-01, arriving here by the same route."""
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def facts(self, **kw):
+        kw.setdefault("jobs_known", True)
+        kw.setdefault("jobs_by", {})
+        kw.setdefault("watchers", [])
+        return {f["name"]: f for f in self.b.session_facts(
+            ["alpha"], {}, {}, None, kw["jobs_by"], kw["jobs_known"],
+            "2.0.0", kw["watchers"])}
+
+    def test_watchers_absent_is_unknown_for_every_session(self):
+        self.assertEqual(self.facts(watchers=None)["alpha"]["work"], "?")
+
+    def test_watchers_empty_is_a_real_answer(self):
+        self.assertEqual(self.facts(watchers=[])["alpha"]["work"], " ")
+
+    def test_a_failed_cluster_query_is_unknown_too(self):
+        self.assertEqual(self.facts(jobs_known=False)["alpha"]["work"], "?")
+
+    def test_a_watcher_on_someone_elses_job_still_counts(self):
+        """`jobs_by` is keyed by the derived OWNER, and a watcher is not always
+        the owner. A session that armed a watch on another session's job is
+        supervising it, which is what the byte reports."""
+        jobs = {"beta": [{"job": "1", "tasks": 1, "owner": "beta",
+                          "watched_by": ["alpha"], "watched": True}]}
+        self.assertEqual(self.facts(jobs_by=jobs)["alpha"]["work"], "c")
+
+    def test_local_work_comes_from_the_offcluster_watchers(self):
+        self.assertEqual(
+            self.facts(watchers=[{"session": "alpha", "kind": "local"}])["alpha"]["work"],
+            "l")
+
+    def test_both_is_its_own_state(self):
+        jobs = {"alpha": [{"job": "1", "tasks": 1, "owner": "alpha",
+                           "watched_by": ["alpha"], "watched": True}]}
+        self.assertEqual(
+            self.facts(jobs_by=jobs,
+                       watchers=[{"session": "alpha", "kind": "local"}])["alpha"]["work"],
+            "b")
+
+
+class RankingNeedsASourceThatCarriesTheTime(unittest.TestCase):
+    """`claude agents --json` carries `cwd`, `kind`, `name`, `pid`, `sessionId`,
+    `startedAt` and `status`, and not one of them says when the session last did
+    anything. The transcript's mtime does."""
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+        self.tmp = tempfile.TemporaryDirectory(prefix="fleet-tr-")
+        self.p = mock.patch.object(self.b.transcripts, "PROJECTS", self.tmp.name)
+        self.p.start()
+
+    def tearDown(self):
+        self.p.stop()
+        self.tmp.cleanup()
+        self.cfg.close()
+
+    def write(self, cwd, uuid, mtime):
+        d = os.path.join(self.tmp.name, self.b.transcripts.project_slug(cwd))
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, uuid + ".jsonl")
+        with open(path, "w") as f:
+            f.write("{}\n")
+        os.utime(path, (mtime, mtime))
+
+    def test_it_reads_the_mtime_of_the_transcript(self):
+        self.write("/home/u/repo", "u-1", 1000.0)
+        self.assertEqual(self.b.last_activity("/home/u/repo", "u-1"), 1000.0)
+
+    def test_a_missing_transcript_is_none_and_not_zero(self):
+        """Zero is the oldest possible answer, and the compact view cuts from
+        the oldest end. An unknown rendered as zero is absence sorted off the
+        screen -- which is the one way this board is not allowed to be wrong."""
+        self.assertIsNone(self.b.last_activity("/home/u/repo", "u-missing"))
+        self.assertIsNone(self.b.last_activity("", "u-1"))
+        self.assertIsNone(self.b.last_activity("/home/u/repo", None))
+
+    def test_a_dotted_working_directory_still_resolves(self):
+        """`project_slug` maps every non-alphanumeric character, not just `/`.
+        Mapping only slashes finds nothing for `~/.local/state/fleet`."""
+        self.write("/home/u/.local/state/fleet", "u-2", 2000.0)
+        self.assertEqual(
+            self.b.last_activity("/home/u/.local/state/fleet", "u-2"), 2000.0)
+
+
+class WhichSessionsTheCompactViewKeeps(unittest.TestCase):
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def f(self, name, state="idle", work=" ", last=1000.0):
+        return {"name": name, "state": state, "work": work, "last": last}
+
+    def test_the_most_recent_come_first(self):
+        facts = [self.f("old", last=10), self.f("new", last=90),
+                 self.f("mid", last=50)]
+        shown, held = self.b.compact_selection(facts, 3)
+        self.assertEqual([f["name"] for f in shown], ["new", "mid", "old"])
+        self.assertEqual(held, [])
+
+    def test_the_quiet_ones_are_what_gets_held_back(self):
+        facts = [self.f("old", last=10), self.f("new", last=90)]
+        shown, held = self.b.compact_selection(facts, 1)
+        self.assertEqual([f["name"] for f in shown], ["new"])
+        self.assertEqual([f["name"] for f in held], ["old"])
+
+    def test_a_state_this_board_does_not_know_is_pinned(self):
+        """The rule asked for was "show anything waiting". Matching the string
+        `waiting` would ship a check that selects nothing on a fleet where that
+        status never appears -- and says nothing while it does so. There is no
+        `waiting` in `claude agents --json` on this machine today."""
+        facts = [self.f("busy1", state="busy", last=90),
+                 self.f("ancient", state="waiting", last=1)]
+        shown, _ = self.b.compact_selection(facts, 1)
+        self.assertIn("ancient", [f["name"] for f in shown])
+
+    def test_a_status_invented_tomorrow_is_pinned_too(self):
+        """The guard this test exists for: `waiting` hardcoded would pass the
+        test above and fail this one."""
+        facts = [self.f("busy1", state="busy", last=90),
+                 self.f("odd", state="rate_limited", last=1)]
+        shown, _ = self.b.compact_selection(facts, 1)
+        self.assertIn("odd", [f["name"] for f in shown])
+
+    def test_known_live_work_is_pinned_however_quiet(self):
+        """A sweep armed this morning and not touched since is the quietest row
+        on the board and the one most worth seeing."""
+        for byte in ("c", "l", "b"):
+            with self.subTest(byte=byte):
+                facts = [self.f("busy1", state="busy", last=90),
+                         self.f("sweep", work=byte, last=1)]
+                shown, _ = self.b.compact_selection(facts, 1)
+                self.assertIn("sweep", [f["name"] for f in shown])
+
+    def test_unknown_work_does_not_pin(self):
+        """When the cluster query fails every session carries `?`, and a rule
+        that pinned them would turn a failed source into a board that cannot be
+        shortened. The note line already says the query failed."""
+        facts = [self.f("busy1", state="busy", last=90),
+                 self.f("quiet", work="?", last=1)]
+        shown, held = self.b.compact_selection(facts, 1)
+        self.assertEqual([f["name"] for f in held], ["quiet"])
+
+    def test_an_unknown_last_activity_is_pinned_to_the_top(self):
+        facts = [self.f("known", last=90), self.f("nodate", last=None)]
+        shown, held = self.b.compact_selection(facts, 2)
+        self.assertEqual([f["name"] for f in shown], ["nodate", "known"])
+        self.assertEqual(held, [])
+
+    def test_an_unknown_last_activity_is_never_held_back(self):
+        facts = [self.f("known", last=90), self.f("nodate", last=None)]
+        shown, held = self.b.compact_selection(facts, 1)
+        self.assertEqual([f["name"] for f in shown], ["nodate"])
+
+    def test_a_pin_is_a_promise_even_when_there_is_no_room(self):
+        """Dropping a waiting session to respect a height is the trade this view
+        exists to avoid. The board gets taller instead."""
+        facts = [self.f("w%d" % i, state="waiting", last=i) for i in range(5)]
+        shown, held = self.b.compact_selection(facts, 1)
+        self.assertEqual(len(shown), 5)
+        self.assertEqual(held, [])
+
+
+class TheCompactViewSaysWhatItLeftOut(unittest.TestCase):
+    """Without the line this view silently has fewer sessions than the fleet,
+    which is the same defect as a source failing quietly: the reader cannot tell
+    a short list from a small fleet."""
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def test_nothing_held_back_prints_nothing(self):
+        self.assertIsNone(self.b.held_line([]))
+
+    def test_it_counts_them_and_ages_the_quietest(self):
+        now = 100000.0
+        line = self.b.held_line([{"name": "a", "last": now - 7200},
+                                 {"name": "b", "last": now - 90000}], now=now)
+        self.assertIn("+2 more", line)
+        self.assertIn("quiet for", line)
+        # The QUIETEST one, not the first in the list: the age that says whether
+        # the omission was safe is the oldest, and 2h would read as reassuring.
+        self.assertIn("25h", line)
+
+    def test_unknown_ages_do_not_become_an_age(self):
+        line = self.b.held_line([{"name": "a", "last": None}], now=100000.0)
+        self.assertIn("+1 more", line)
+        self.assertNotIn("quiet for", line)
+
+
+class TheVersionColumnBecomesASentence(unittest.TestCase):
+    """The `ver` column is dropped in compact and the fact is not. A count and
+    the two numbers take one row where the column took one per session."""
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def test_no_drift_is_no_line(self):
+        self.assertIsNone(self.b.drift_line(
+            [{"ver_stale": False, "ver": "2.0.0"}], "2.0.0"))
+
+    def test_it_counts_the_sessions_and_names_both_versions(self):
+        line = self.b.drift_line([{"ver_stale": True, "ver": "1.9.0"},
+                                  {"ver_stale": True, "ver": "1.9.0"},
+                                  {"ver_stale": False, "ver": "2.0.0"}], "2.0.0")
+        self.assertIn("2 session(s)", line)
+        self.assertIn("1.9.0", line)
+        self.assertIn("2.0.0", line)
+
+    def test_an_unknown_target_says_nothing_rather_than_guessing(self):
+        self.assertIsNone(self.b.drift_line([{"ver_stale": True, "ver": "1.9.0"}], None))
+
+
+class TheCompactViewEndToEnd(unittest.TestCase):
+    """Drawn through `draw`, because the pieces being right is not the same as
+    them being WIRED -- the seam between the budget and the renderer is where a
+    view silently reverts to the other one."""
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def draw(self, agents, cache=None, view="compact", lines=40, cols=100):
+        panes = {n: {"win": "1", "winname": "w", "pane": "%1",
+                     "quiet": False, "current": False} for n in agents}
+        # `terminal` itself, not `isatty`: `draw` runs under `redirect_stdout`,
+        # so by the time it asks, `sys.stdout` is the StringIO collecting the
+        # output and a patch on the real stdout's `isatty` is not in the path.
+        # The first draft patched `isatty` and every auto case quietly drew full.
+        with mock.patch.object(self.b, "panes", lambda: panes), \
+             mock.patch.object(self.b, "agents", lambda: agents), \
+             mock.patch.object(self.b, "load_cache", lambda: cache), \
+             mock.patch.object(self.b, "last_activity",
+                               lambda cwd, sid: dict({"alpha": 90.0, "beta": 50.0,
+                                                      "gamma": 10.0},
+                                                     **getattr(self, "last", {})
+                                                     ).get(cwd)), \
+             mock.patch.object(self.b, "terminal", lambda: (cols, lines, True)), \
+             mock.patch.object(self.b.versions, "installed", lambda *a, **k: "2.0.0"), \
+             mock.patch.object(self.b.versions, "target",
+                               lambda *a, **k: ("2.0.0", "/v/2.0.0")), \
+             mock.patch.object(self.b.versions, "of_pid", lambda pid: "2.0.0"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.b.draw(view=view)
+            return buf.getvalue()
+
+    AGENTS = {"alpha": {"status": "idle", "pid": 11, "cwd": "alpha",
+                        "sessionId": "u-a"},
+              "beta": {"status": "busy", "pid": 12, "cwd": "beta",
+                       "sessionId": "u-b"},
+              "gamma": {"status": "idle", "pid": 13, "cwd": "gamma",
+                        "sessionId": "u-g"}}
+
+    def test_it_drops_the_columns_it_said_it_would(self):
+        out = self.draw(self.AGENTS)
+        header = next(l for l in out.splitlines() if "session" in l and "state" in l)
+        self.assertIn("ctx", header)
+        for gone in ("win", "ver", "cwd", "work"):
+            self.assertNotIn(gone, header, "%r survived into the compact header" % gone)
+
+    def test_the_rows_are_in_order_of_last_activity(self):
+        out = self.draw(self.AGENTS)
+        rows = [l.split()[0] for l in out.splitlines()
+                if l.startswith("   ") and l.split() and l.split()[0] in self.AGENTS]
+        self.assertEqual(rows, ["alpha", "beta", "gamma"])
+
+    def test_a_full_draw_keeps_every_column(self):
+        out = self.draw(self.AGENTS, view="full")
+        header = next(l for l in out.splitlines() if "session" in l and "state" in l)
+        for kept in ("win", "ver", "cwd", "work"):
+            self.assertIn(kept, header)
+
+    def test_auto_picks_compact_only_when_the_roster_does_not_fit(self):
+        many = {"s%02d" % i: {"status": "idle", "pid": i, "cwd": "s%02d" % i,
+                              "sessionId": "u-%d" % i} for i in range(40)}
+        # Every one of them rankable: a session with no readable transcript is
+        # PINNED, so a fixture that leaves them all unknown pins all forty and
+        # tests nothing about the budget. The first draft did exactly that.
+        self.last = {n: float(40 - i) for i, n in enumerate(sorted(many))}
+        short = self.draw(many, view=None, lines=20)
+        self.assertIn("more", short)
+        self.assertNotIn("cwd", short)
+        tall = self.draw(many, view=None, lines=80)
+        self.assertIn("cwd", tall)
+        self.assertNotIn("more", tall)
+
+    def test_a_waiting_session_survives_a_pane_too_short_for_it(self):
+        """The whole reason the pin exists."""
+        agents = dict(self.AGENTS)
+        agents["delta"] = {"status": "waiting", "pid": 14, "cwd": "delta",
+                           "sessionId": "u-d"}   # no last_activity: oldest there is
+        out = self.draw(agents, view="compact", lines=14)
+        self.assertIn("delta", out)
+
+    def test_sessions_with_no_readable_transcript_are_said_out_loud(self):
+        """Enough of them make this view exactly as tall as the full one. That
+        is right -- nothing may be dropped for lack of evidence about it -- but
+        silently it reads as a broken view rather than a missing source."""
+        agents = {"s%02d" % i: {"status": "idle", "pid": i, "cwd": "nope%02d" % i,
+                                "sessionId": "u-%d" % i} for i in range(30)}
+        out = self.draw(agents, view="compact", lines=20)
+        self.assertIn("no readable transcript", out)
+        self.assertIn("30 session(s)", out)
+        for n in agents:
+            self.assertIn(n, out)

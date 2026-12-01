@@ -9,9 +9,109 @@ Usage
 .. code-block:: text
 
    fleetboard                 local sources only (~0.2 s)
-   fleetboard --full          also refresh cluster work and context sizes (~6 s)
+   fleetboard --refresh       also re-run cluster work and context sizes (~6 s)
+   fleetboard --compact       the short view: session, state, context, work byte
+   fleetboard --full          the whole table, however tall the pane is
+   fleetboard --view VIEW     auto (the default), compact or full
    fleetboard --parked        also list the parked sessions (counted by default)
    fleetboard --watch [N]     redraw every N seconds (default 15)
+
+.. warning::
+
+   ``--full`` **moved in 0.13.0.** It meant "re-run the slow sources" and now
+   means "draw the full view"; the old behavior is ``--refresh``. A board with
+   two views cannot have two meanings for that word, and the layout one is what
+   a reader guesses. The change is visible rather than silent: the footer has
+   always printed the age of those two sources, so a ``--full`` typed from
+   muscle memory says ``as of 4m ago`` where it used to say ``as of 0s ago``.
+
+Two views
+---------
+
+Which view is drawn is read from the **terminal height at the moment of the
+draw**, so a resized pane gets the view its current size deserves and a
+``--watch`` left running does not keep the layout it started with. The test is
+whether the whole roster fits, not a height threshold: six sessions on a 24-row
+pane fit and are drawn in full.
+
+Output that is **not going to a terminal is always full**.
+``shutil.get_terminal_size`` answers an ``(80, 24)`` fallback when there is no
+terminal, which is indistinguishable from a real 80×24 one — and 24 lines is
+short enough to select the compact view. A pipe is the *absence* of a terminal,
+not a short one; ``fleetboard > today.txt`` and ``fleetboard | less`` have no
+fold to be cut off at, and the reader scrolls.
+
+The compact view carries ``session``, ``state``, ``ctx`` and one work byte. It
+drops ``win``, because a pane address is how you *go* somewhere and this view is
+for knowing whether you need to; ``cwd``, the widest column on the board and
+implied by the session name; ``ver``, which becomes a one-line count; and the
+work sentence, which becomes one character:
+
+.. list-table::
+   :header-rows: 1
+
+   * - byte
+     - meaning
+   * - (blank)
+     - no watcher registration — nothing to supervise
+   * - ``c``
+     - cluster work
+   * - ``l``
+     - local work (``fleetregister --local``)
+   * - ``b``
+     - both
+   * - ``?``
+     - unclassified work, or the sources could not answer
+
+The byte is **watcher-based**, which is a different question from the full
+view's work column: that one is attributed by *owner*, and a job attributed to a
+session that is not watching it is an ``UNWATCHED`` job, already reported on its
+own warning line. ``unclassified`` wins over anything it is mixed with — nothing
+here can say whether that work is still running, and a ``c`` beside it would
+report the half the board knows and drop the half it does not.
+
+Letters and not shapes, because the glyphs worth using (``U+25CF``, ``U+25B2``)
+are East-Asian-Ambiguous width: the column after them lands in a different place
+depending on the terminal and the locale.
+
+Which rows the compact view keeps
+---------------------------------
+
+Three pins, then recency, then a count of what was left out. Pinned rows are
+drawn however little room there is — a pin is a promise, and dropping a waiting
+session to respect a height is the trade this view exists to avoid:
+
+* **a state that is not quiet** — ``waiting``, ``?``, or a status this board has
+  not been taught. Written as what is *quiet* rather than as what is
+  interesting, deliberately: matching the string ``waiting`` would ship a check
+  that selects nothing on a fleet where that status never appears, and says
+  nothing while it does so. An unrecognized state is news.
+* **known live work** (``c``/``l``/``b``). A sweep armed this morning and not
+  touched since is the quietest row on the board and the one most worth seeing.
+  ``?`` does *not* pin: when the cluster query fails every session carries one,
+  and a rule that showed them all would turn a failed source into a board that
+  cannot be shortened.
+* **an unknown last activity.** Absence is rendered, never as a pass — and here
+  the pass would be silent, because an unknown sorted as zero falls to the
+  bottom of a list that is cut from the bottom. Enough of these and the compact
+  view is exactly as tall as the full one, which it says out loud rather than
+  looking broken.
+
+Everything else is ordered by **last activity, most recent first**.
+``claude agents --json`` carries no activity timestamp — ``cwd``, ``kind``,
+``name``, ``pid``, ``sessionId``, ``startedAt``, ``status`` — so the rank comes
+from the modification time of the session's transcript, one ``stat`` per
+session, with both halves of the path taken from the agent listing the board has
+already read.
+
+.. note::
+
+   This means **rows move between redraws**. On a ``--watch`` pane the row you
+   were reading is somewhere else fifteen seconds later, which is the exact
+   opposite of "what can scroll off should be the thing that does not change".
+   It is the right trade only because the top of this list is meant to be the
+   churn — and it is why ``[board] view = "full"`` exists for a reader who would
+   rather have a stable table.
 
 One screen: every session, its window, busy or idle, context size, cluster work,
 and what is wrong.

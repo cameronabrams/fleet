@@ -219,6 +219,35 @@ unknown key is an error.
    One line appended to every ``/compact``. Default
    ``"keep job ids, file paths, open decisions and commitments"``.
 
+``[board]``
+~~~~~~~~~~~
+
+Optional. How :doc:`tools/fleetboard` chooses a view and whether it colors its
+output. Each key has a default; an unknown key is an error.
+
+``view``
+   ``"auto"`` (default), ``"compact"`` or ``"full"``. ``auto`` picks from the
+   terminal height read **at the moment of the draw**, so a pane resized under a
+   running ``--watch`` gets the view its current size deserves. The
+   ``--compact``/``--full`` flags outrank this.
+
+   Set it to ``"full"`` if you would rather have a stable table: the compact
+   view ranks by last activity, so its rows move between redraws.
+``compact_rows``
+   An escape hatch, normally ``0``, meaning *as many session rows as the pane
+   has left*. A fixed count is wrong at 25 rows and wrong again at 62, so this
+   exists for a terminal whose reported size lies, not as a thing to tune.
+``color``
+   ``"auto"`` (default), ``"always"`` or ``"never"``. ``auto`` is colored to a
+   terminal and plain to a pipe. ``never`` is the same as setting ``NO_COLOR``
+   in the environment; ``always`` keeps the codes when output is redirected, for
+   ``less -R`` and for capturing what the screen actually looked like.
+
+   ``NO_COLOR`` is honored (present and non-empty, per `no-color.org
+   <https://no-color.org>`_) because this board is read through ``less`` and
+   captured into files by people who did not write its configuration. An
+   explicit setting here outranks it.
+
 ``[notify]``
 ~~~~~~~~~~~~
 

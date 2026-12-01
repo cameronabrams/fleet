@@ -2,10 +2,18 @@
 """fleetboard -- one screen: who is working, who is blocked, what is wrong.
 
   fleetboard              local sources only (~0.2 s)
-  fleetboard --full       also refresh cluster work and context sizes (~6 s)
+  fleetboard --refresh    also re-run cluster work and context sizes (~6 s)
+  fleetboard --compact    the short view: session, state, context, work byte
+  fleetboard --full       the whole table, however tall the pane is
   fleetboard --parked     also list the parked sessions (counted by default)
   fleetboard --watch [N]  redraw every N seconds (default 15), refreshing the
                           slow sources whenever the cache is over 10 min old
+
+Which view is drawn is read from the TERMINAL HEIGHT at the moment of the draw,
+so a resized pane gets the view its current size deserves and a `--watch` left
+running does not keep the layout it started with. `--compact`/`--full` and
+`[board] view` override that; output that is not going to a terminal is always
+full, because a pipe is the absence of a terminal and not a short one.
 
 It RENDERS state the fleet already derives. It declares nothing, registers no
 probes and keeps no status of its own -- that design was refused on 2026-10-03
@@ -16,8 +24,8 @@ and this is not a way back to it. Sources:
   /proc + readlink 0 ms  which binary each session runs, and which is installed
   mail state + systemd  25 ms  cross-fleet mail that reached nobody, and whether
                          anything is still fetching it
-  fleetwatch    3.6 s    cluster work and watcher liveness  (--full)
-  fleetcontext  2.2 s    context size per session           (--full)
+  fleetwatch    3.6 s    cluster work and watcher liveness  (--refresh)
+  fleetcontext  2.2 s    context size per session           (--refresh)
 
 The two slow ones are cached and shown with their AGE, never as current: a value
 on this screen is evidence as of a time. **Absence is rendered as `?`, never as a
@@ -34,7 +42,7 @@ state layout and two of its tools, and that coupling had no test across it: when
 `fleetsnap` changed its housekeeping on 2026-10-03 the board went blind, and only
 one side of the dependency had CI.
 """
-import datetime, json, os, re, shutil, subprocess, sys, time
+import argparse, datetime, json, os, re, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from fleet import config as fc
 from fleet import kernels
@@ -43,8 +51,9 @@ from fleet import pending
 from fleet import version_flag
 from fleet import versions
 from fleet import snapshot
+from fleet import transcripts
 from fleet.panes import (LABELS, agent_label, belongs, fleet_label,
-                         is_agent_pane)
+                         is_agent_pane, strip_escapes)
 
 # Read once, for the state directory only: where the cache lives is not something
 # a human moves while a board is watching, and the path is resolved before any
@@ -278,7 +287,7 @@ def _sessions(rows, key="session"):
 
 
 def jobs_and_notes():
-    """(jobs or None, [note]) from `fleetwatch --json`.
+    """(jobs or None, watchers or None, [note]) from `fleetwatch --json`.
 
     `None` means *not known*, and the caller renders it `?`. That distinction is
     the whole reason this reads JSON. The display table has no row for a failed
@@ -294,7 +303,7 @@ def jobs_and_notes():
     """
     d = run_json([os.path.join(BIN, "fleetwatch"), "--json"])
     if d is None:
-        return None, []
+        return None, None, []
     notes = []
     if not d.get("cluster_ok"):
         # With a DURATION, which is the difference between ignoring the line and
@@ -309,11 +318,25 @@ def jobs_and_notes():
         # stops meaning anything.
         down = d.get("cluster_down_for_s")
         how_long = (" for %s" % short_duration(down)) if down else ""
-        return None, [note("cluster query failed%s -- live work is UNKNOWN, not none"
-                           % how_long, UNKNOWN)]
+        return None, None, [note("cluster query failed%s -- live work is UNKNOWN, "
+                                 "not none" % how_long, UNKNOWN)]
     jobs = [{"job": j.get("job"), "tasks": j.get("tasks") or 0,
              "owner": j.get("owner"),
+             # The LIST, not the bool it used to be reduced to. `owner` says whose
+             # work it is and `watched_by` says who is actually watching it, and
+             # those are two facts rather than two readings of one: the full view
+             # asks the first ("what is attributed to this session"), the compact
+             # view's work byte asks the second ("is this session supervising
+             # anything"). An UNWATCHED job has an owner and no watcher, which is
+             # the whole reason the distinction is worth carrying.
+             "watched_by": list(j.get("watched_by") or []),
              "watched": bool(j.get("watched_by"))} for j in d.get("jobs") or []]
+    # Live registrations squeue cannot speak to: `--local`, where the registered
+    # pid IS the work, and `unclassified`, where nothing here knows what the work
+    # was. This is the complete set of live non-cluster work, because a local job
+    # is never in squeue and so never leaves this bucket.
+    watchers = [{"session": r.get("session"), "kind": r.get("kind")}
+                for r in d.get("watchers_offcluster") or []]
     unwatched = [j for j in jobs if not j["watched"]]
     if unwatched:
         # Named by OWNER, which is what `[owners]` in fleet.toml is for. An
@@ -352,7 +375,7 @@ def jobs_and_notes():
         if st and st != "COMPLETED":
             notes.append(note("job %s ended %s" % (r.get("job"), st), FLEET,
                               who=str(r.get("session") or "")))
-    return jobs, notes
+    return jobs, watchers, notes
 
 def context():
     """name -> thousands of tokens, or None if unknown."""
@@ -366,9 +389,9 @@ def context():
     return out
 
 def refresh_cache():
-    jobs, notes = jobs_and_notes()
-    c = {"at": time.time(), "jobs": jobs, "ctx": context(), "notes": notes,
-         "cluster": cluster_configured()}
+    jobs, watchers, notes = jobs_and_notes()
+    c = {"at": time.time(), "jobs": jobs, "watchers": watchers, "ctx": context(),
+         "notes": notes, "cluster": cluster_configured()}
     try:
         os.makedirs(os.path.dirname(CACHE), exist_ok=True)
         with open(CACHE,"w") as fh: json.dump(c, fh)
@@ -938,7 +961,7 @@ def note_line(n):
     return f"  {C['red']}! {oneline(n.get('text') or '', head=head)}{C['r']}"
 
 
-def cache_lines(cache, full, auto):
+def cache_lines(cache, refresh, auto):
     """The cluster/context provenance stamp, and the warnings it carries.
 
     The warnings stay WITH the stamp rather than being hoisted above it: each one
@@ -946,7 +969,7 @@ def cache_lines(cache, full, auto):
     invites being read as current when its source stopped hours ago.
     """
     if not cache:
-        return [f"  {C['dim']}no cluster/context data yet -- fleetboard --full{C['r']}"]
+        return [f"  {C['dim']}no cluster/context data yet -- fleetboard --refresh{C['r']}"]
     # `is False`, not falsy: a cache written before the field existed says
     # nothing about the cluster either way, and keeps the old wording.
     if cache.get("cluster") is False:
@@ -954,15 +977,150 @@ def cache_lines(cache, full, auto):
                  "; no [cluster] configured, so no cluster work")
     else:
         stamp = f"{C['dim']}cluster + context as of {age(cache['at'])} ago"
-    if not full and not auto:
-        stamp += "; fleetboard --full to refresh"
+    if not refresh and not auto:
+        stamp += "; fleetboard --refresh"
     out = ["  " + stamp + C['r']]
     for n in cache.get("notes", []):
         out.append(note_line(n))
     return out
 
 
-def session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt):
+def terminal():
+    """(columns, lines, is_terminal) for THIS draw.
+
+    Read per draw and never cached, for the same reason the timestamp is: a
+    `--watch` pane outlives the resize that changed its shape, and a board that
+    laid itself out for the size it started at is a board that is wrong in
+    exactly the situation it is left running for.
+
+    The third value is the one that matters and is not in the size. `shutil`
+    answers its (80, 24) fallback when there is no terminal, which is
+    indistinguishable from a real 80x24 one -- and 24 lines is short enough to
+    select the compact view. **A pipe is the absence of a terminal, not a short
+    one.** `fleetboard > today.txt` and `fleetboard | less` must get everything
+    the board has; there is no fold to be cut off at, and the reader scrolls.
+    """
+    sz = shutil.get_terminal_size((80, 24))
+    return sz.columns, sz.lines, sys.stdout.isatty()
+
+
+def rows_used(lines, cols):
+    """How many SCREEN rows `lines` will occupy once the terminal wraps them.
+
+    Not `len(lines)`. The header runs long -- installed version, target, kernel,
+    and a reboot warning when there is one -- and on a narrow pane it is two
+    rows, not one. Counting it as one is how a budget overruns by exactly the
+    number of warnings currently up, which is to say worst when it matters most.
+
+    Escapes are stripped before measuring: they are bytes in the string and no
+    width on the screen, and a dim session name that measured as 30 columns
+    would spend rows the board never drew.
+    """
+    n = 0
+    for ln in lines:
+        # Split first. The header is built as one string that STARTS with a
+        # newline, so measuring it whole counts two screen rows as one -- and
+        # the blank line above the board is the one row a budget most easily
+        # forgets, because nothing printed it on purpose.
+        for seg in str(ln).split("\n"):
+            w = len(strip_escapes(seg))
+            n += max(1, -(-w // cols)) if cols > 0 else 1
+    return n
+
+
+def pick_view(forced, configured, is_term, needed, available):
+    """Which view to draw: "compact" or "full".
+
+    Four sources, most specific first -- the flag, then `[board] view`, then the
+    space there is, and `full` whenever there is no screen to be short of.
+
+    `needed` and `available` are row counts and only decide the `auto` case. The
+    test is "does the whole roster fit", not a height threshold: a fleet of six
+    on a 24-row pane fits and should be drawn in full, and the same pane with
+    thirty sessions should not pretend it can.
+    """
+    if forced:
+        return forced
+    if configured != "auto":
+        return configured
+    if not is_term:
+        return "full"
+    return "full" if needed <= available else "compact"
+
+
+# The statuses this board understands as "quiet, nothing wanted from anyone".
+# The compact view pins everything else to the top -- `waiting`, `?`, and
+# whatever Claude Code names its next state.
+#
+# Written as what is QUIET rather than as what is interesting, deliberately. The
+# rule asked for was "show anything waiting", and matching the string `waiting`
+# would have shipped a check that selects nothing on a fleet where that status
+# never appears -- and says nothing while it does so. There is no `waiting` in
+# `claude agents --json` on this machine today; there is `idle`, `busy`, and
+# `shell` by way of the agent listing. An unrecognized state is news by the same
+# doctrine that renders absence as `?`: the board cannot say it is fine, so it
+# does not get to hide it.
+QUIET = ("idle", "busy", "shell")
+
+# 2 (mark) + 21 (session) + 9 (state) + 6 (ctx) + 2 + 1 (work byte).
+COMPACT_WIDTH = 41
+
+
+def last_activity(cwd, session_id):
+    """When this session last wrote to its transcript, or None.
+
+    `claude agents --json` carries no activity timestamp -- `cwd`, `kind`,
+    `name`, `pid`, `sessionId`, `startedAt`, `status`, and `startedAt` answers a
+    different question entirely. The transcript's mtime does, it is one `stat`
+    per session, and both halves of the path come from the agent listing this
+    board has already read.
+
+    None where either half is missing or the file cannot be stat'd. It is not
+    zero and must not become one: a session whose last activity is UNKNOWN is
+    pinned to the top of the compact view, and a zero would sort it to the
+    bottom and off the screen -- absence rendered as the oldest possible answer,
+    which is the one way this board is not allowed to be wrong.
+    """
+    if not cwd or not session_id:
+        return None
+    path = os.path.join(transcripts.PROJECTS, transcripts.project_slug(cwd),
+                        "%s.jsonl" % session_id)
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def work_byte(cluster, local, unclassified, known):
+    """One character for what a session is supervising.
+
+      (blank)  no watcher registration -- nothing to supervise
+        c      cluster work
+        l      local work (`fleetregister --local`)
+        b      both
+        ?      unclassified work, or the sources could not answer
+
+    Letters and not shapes. `*` and a circle read better in a mock-up, but the
+    glyphs worth using -- U+25CF, U+25B2 -- are East-Asian-Ambiguous width, so
+    the column after them lands in a different place depending on the terminal
+    and the locale. A column that does not line up is not a column.
+
+    WATCHER-based, not owner-based, which is the question the full view's work
+    column does not answer: a job attributed to a session it is not watching is
+    an UNWATCHED job, already reported as its own warning line.
+
+    `unclassified` wins over everything it is mixed with. The board cannot say
+    whether that work is still running, and a `c` beside it would report the
+    half it knows and silently drop the half it does not.
+    """
+    if not known or unclassified:
+        return "?"
+    if cluster and local:
+        return "b"
+    return "c" if cluster else ("l" if local else " ")
+
+
+def session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt, watchers=None):
     """One record per live session: everything either view needs, derived once.
 
     The compact and full views are two renderings of ONE set of facts, and this
@@ -975,6 +1133,23 @@ def session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt):
     what is blank IS a fact and is decided here, because that distinction is the
     board's whole doctrine and must not depend on which view is drawing.
     """
+    # `watchers is None` means the off-cluster half was never read -- an older
+    # cache written before this board carried it, or a refresh that failed. Both
+    # halves are needed for the work byte, so one missing makes it `?` for every
+    # session until the next refresh. That is the schema-skew rule this
+    # repository paid for in December: a field that was never written must not
+    # read as a field that was written false.
+    work_known = jobs_known and watchers is not None
+    local_by, unclass_by = set(), set()
+    for r in watchers or []:
+        (local_by if r.get("kind") == "local" else unclass_by).add(r.get("session"))
+    # Across ALL jobs, not the ones this session owns. `jobs_by` is keyed by the
+    # derived owner, and a watcher is not always the owner -- a session that has
+    # armed a watch on someone else's job is supervising it, which is exactly
+    # what the byte reports.
+    cluster_by = {w for js in (jobs_by.values() if jobs_known else [])
+                  for j in js for w in (j.get("watched_by") or [])}
+
     out = []
     for n in names:
         pa, ag = (p or {}).get(n), (a or {}).get(n)
@@ -1007,8 +1182,148 @@ def session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt):
             "cwd": (ag or {}).get("cwd", ""),
             "pid": (ag or {}).get("pid"),
             "jobs": jobs_by.get(n, []) if jobs_known else None,
+            "work": work_byte(cluster=n in cluster_by, local=n in local_by,
+                              unclassified=n in unclass_by, known=work_known),
+            "last": last_activity((ag or {}).get("cwd", ""),
+                                  (ag or {}).get("sessionId")),
         })
     return out
+
+
+def print_full(facts, tgt):
+    """Every session, every column. Returns the cwd width it chose, because the
+    parked block below lines up against it."""
+    # 2 (mark) + 21 + 14 + 9 + 9 + 6 + 2 fixed, then cwd, then the variable work
+    # column. cwd sits before `work` and not after it: `work` has no fixed width,
+    # and a column that follows a ragged one cannot be scanned down.
+    cw = cwd_width(63 + 12)
+    print(f"  {C['dim']}{'session':<22}{'win':<14}{'state':<9}{'ver':<9}"
+          f"{'ctx':>6}  {'cwd':<{cw}}  work{C['r']}")
+    for f in facts:
+        # rstrip: `work` is empty for most sessions, and the cwd column is padded
+        # to its full width before it, so every quiet row would otherwise end in
+        # a run of spaces -- which `git diff`, `grep` and a copy-paste all keep.
+        print((f"  {f['mark']}{f['name']:<21}{f['win']:<14}"
+               f"{f['state_color']}{f['state']:<9}{C['r']}"
+               f"{f['ver_color']}{(f['ver'] or '?'):<9}{C['r']}{f['ctx']:>6}  "
+               f"{C['dim']}{short_path(f['cwd'], cw):<{cw}}{C['r']}  "
+               f"{work_phrase(f)}").rstrip())
+    return 63 + cw
+
+
+def compact_selection(facts, room):
+    """(shown, held) -- which sessions the compact view draws, in order.
+
+    Three pins, then recency, then a count of what was left out.
+
+    PINNED, and never dropped however little room there is:
+
+      * a state that is not one of `QUIET` -- `waiting`, `?`, or a status this
+        board has not been taught. An unrecognized state is news.
+      * known live work, `c`/`l`/`b`. A sweep armed this morning and not touched
+        since is the quietest row on the board and the one most worth seeing.
+        `?` does NOT pin: when the cluster query fails every session carries one,
+        and a rule that showed them all would turn a failed source into a board
+        that cannot be shortened. The note line already says the query failed.
+      * an UNKNOWN last activity. Absence is rendered, never as a pass -- and
+        here the pass would be silent, because an unknown sorted as zero falls to
+        the bottom of a list that is cut from the bottom.
+
+    THEN the rest by last activity, most recent first, until the room runs out.
+
+    A pin is a promise: if more rows are pinned than there is room for, every one
+    of them is still drawn and the board is taller than the pane. Dropping a
+    waiting session to respect a height is the trade this view exists to avoid.
+
+    Note what this costs: rows MOVE between redraws. On a `--watch` pane the row
+    you were reading is somewhere else fifteen seconds later, which is the exact
+    opposite of "what can scroll off should be the thing that does not change".
+    It is the right trade only because the top of this list is meant to be the
+    churn -- and it is why `[board] view` can pin the full view for a reader who
+    would rather have a stable table.
+    """
+    pinned, rest = [], []
+    for f in facts:
+        if (f["state"] not in QUIET or f["work"] in ("c", "l", "b")
+                or f["last"] is None):
+            pinned.append(f)
+        else:
+            rest.append(f)
+    # Unknowns first among the pinned, then most recent. `is not None` sorts
+    # False before True, which puts them where a reader looks first.
+    pinned.sort(key=lambda f: (f["last"] is not None, -(f["last"] or 0), f["name"]))
+    rest.sort(key=lambda f: (-f["last"], f["name"]))
+    shown = pinned + rest[:max(0, room - len(pinned))]
+    seen = {f["name"] for f in shown}
+    return shown, [f for f in facts if f["name"] not in seen]
+
+
+def held_line(held, now=None):
+    """The one line that says what the compact view did not draw.
+
+    Without it this view silently has fewer sessions than the fleet, which is
+    the same defect as a source failing quietly -- the reader cannot tell a
+    short list from a small fleet. The age of the quietest one is what says
+    whether the omission was safe.
+    """
+    if not held:
+        return None
+    now = time.time() if now is None else now
+    known = [f["last"] for f in held if f["last"] is not None]
+    oldest = (", quiet for %s or more" % short_duration(now - min(known))) if known else ""
+    return f"  {C['dim']}+{len(held)} more{oldest} -- fleetboard --full{C['r']}"
+
+
+def drift_line(facts, tgt):
+    """Version drift as a sentence, for the view that has no `ver` column.
+
+    The column is dropped in compact and the fact is not. A count and the two
+    numbers take one row where the column took one per session, and a reader who
+    wants to know WHICH sessions has `--full` named on the line below.
+    """
+    stale = [f for f in facts if f["ver_stale"]]
+    if not stale or not tgt:
+        return None
+    vers = sorted({f["ver"] for f in stale if f["ver"]})
+    on = " on " + ", ".join(vers) if vers else ""
+    return (f"  {C['yel']}{len(stale)} session(s){on}{C['r']}"
+            f"{C['dim']}, target {tgt}{C['r']}")
+
+
+def print_compact(facts, room, tgt):
+    """Session, state, context and the work byte -- and nothing else.
+
+    The columns the full view carries that this one does not: `win`, because a
+    pane address is how you GO somewhere and this view is for knowing whether
+    you need to; `cwd`, which is the widest column on the board and is implied
+    by the session name; `ver`, which becomes `drift_line`; and the work
+    sentence, which becomes one character.
+    """
+    drift = drift_line(facts, tgt)
+    # A session whose transcript cannot be read is pinned, so enough of them
+    # make this view exactly as tall as the full one. That is the right
+    # behavior -- nothing may be dropped for lack of evidence about it -- but
+    # silently it looks like a broken view rather than a missing source, and
+    # `held_line` only ever speaks about what WAS left out. This is its inverse:
+    # why so little was.
+    blind = [f for f in facts if f["last"] is None]
+    unranked = (f"  {C['dim']}{len(blind)} session(s) with no readable transcript"
+                f" -- shown regardless, not ranked{C['r']}") if blind else None
+    room -= (1 if drift else 0) + (1 if unranked else 0)
+    shown, held = compact_selection(facts, max(0, room - 1))   # -1 for the held line
+    if drift:
+        print(drift)
+    if unranked:
+        print(unranked)
+    print(f"  {C['dim']}{'session':<22}{'state':<9}{'ctx':>6}  w{C['r']}")
+    for f in shown:
+        print((f"  {f['mark']}{f['name']:<21}"
+               f"{f['state_color']}{f['state']:<9}{C['r']}"
+               f"{f['ctx']:>6}  {f['work']}").rstrip())
+    line = held_line(held)
+    if line:
+        print(line)
+    return COMPACT_WIDTH
 
 
 def work_phrase(f):
@@ -1029,11 +1344,11 @@ def work_phrase(f):
     return s
 
 
-def draw(full=False, auto=False, show_parked=False):
+def draw(refresh=False, auto=False, show_parked=False, view=None):
     p, a = panes(), agents()
-    cache = load_cache() if not full else None
-    if full or (auto and (cache is None or time.time() - cache["at"] > REFRESH)):
-        cache, full = refresh_cache(), True
+    cache = load_cache() if not refresh else None
+    if refresh or (auto and (cache is None or time.time() - cache["at"] > REFRESH)):
+        cache, refresh = refresh_cache(), True
     u_state, u_data = updates()
     u_data = u_data or {}
     b_state, b_data, b_cfg = backup()
@@ -1153,11 +1468,14 @@ def draw(full=False, auto=False, show_parked=False):
             # should believe. The release beside it is the evidence: it is read
             # live, and it is the one the machine is actually running.
             head += f"{C['dim']} (rebooted since the check){C['r']}"
-    print(head)
+    # COLLECTED, not printed. Everything above the roster has to be measured
+    # before the roster can be laid out, and a line already on the screen is a
+    # line that cannot be counted.
+    top = [head]
     if a is None:
-        print(f"  {C['red']}claude agents could not be read -- every status below is ?{C['r']}")
+        top.append(f"  {C['red']}claude agents could not be read -- every status below is ?{C['r']}")
     if p is None:
-        print(f"  {C['red']}tmux could not be read -- panes and silence unknown{C['r']}")
+        top.append(f"  {C['red']}tmux could not be read -- panes and silence unknown{C['r']}")
 
     # EVERYTHING TIME-SENSITIVE, DIRECTLY UNDER THE HEADER. All of this used to
     # sit at the bottom, below a parked list that is fourteen lines long and grows
@@ -1200,13 +1518,13 @@ def draw(full=False, auto=False, show_parked=False):
     line = backup_line(b_state, b_data, b_cfg)
     if line:
         status.append(line)
-    status += cache_lines(cache, full, auto)
+    status += cache_lines(cache, refresh, auto)
     if foreign:
         status.append(f"  {C['dim']}not this fleet ({len(foreign)}): "
                       + ", ".join("%s@%s" % (n, f or "(no @fleet)")
                                   for n, f in sorted(foreign))
                       + f"{C['r']}")
-    for ln in status:
+    for ln in top + status:
         print(ln)
     if status:
         print()
@@ -1218,23 +1536,32 @@ def draw(full=False, auto=False, show_parked=False):
     for j in raw_jobs or []:
         jobs_by.setdefault(j["owner"], []).append(j)
     ctx = (cache or {}).get("ctx")
-    facts = session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt)
+    facts = session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt,
+                          (cache or {}).get("watchers"))
 
-    # 2 (mark) + 21 + 14 + 9 + 9 + 6 + 2 fixed, then cwd, then the variable work
-    # column. cwd sits before `work` and not after it: `work` has no fixed width,
-    # and a column that follows a ragged one cannot be scanned down.
-    cw = cwd_width(63 + 12)
-    print(f"  {C['dim']}{'session':<22}{'win':<14}{'state':<9}{'ver':<9}"
-          f"{'ctx':>6}  {'cwd':<{cw}}  work{C['r']}")
-    for f in facts:
-        # rstrip: `work` is empty for most sessions, and the cwd column is padded
-        # to its full width before it, so every quiet row would otherwise end in
-        # a run of spaces -- which `git diff`, `grep` and a copy-paste all keep.
-        print((f"  {f['mark']}{f['name']:<21}{f['win']:<14}"
-               f"{f['state_color']}{f['state']:<9}{C['r']}"
-               f"{f['ver_color']}{(f['ver'] or '?'):<9}{C['r']}{f['ctx']:>6}  "
-               f"{C['dim']}{short_path(f['cwd'], cw):<{cw}}{C['r']}  "
-               f"{work_phrase(f)}").rstrip())
+    # The budget, taken HERE: everything above the roster is decided and
+    # measurable, and nothing below it is.
+    cols, lines, is_term = terminal()
+    clash = sorted(n for n in (pk or {}) if n in names)
+    if not pk:
+        pk_rows = 0
+    elif show_parked:
+        pk_rows = 2 + len(pk)                 # rule, heading, one row each
+    else:
+        pk_rows = 2 + (1 if clash else 0)     # rule, count, and the contradiction
+    # One row held back for the shell prompt that lands under the last line. A
+    # board that fits exactly scrolls its own first row off the moment it
+    # finishes drawing, which is the failure this whole layout exists to avoid.
+    spent = (rows_used(top + status, cols) + (1 if status else 0)
+             + 1 + pk_rows + 1)               # + the column header + the prompt
+    room = max(0, lines - spent)
+    view = pick_view(view, BOARD["view"], is_term, len(facts), room)
+
+    # Each renderer returns the width of its own table, because the parked rule
+    # below is drawn against whichever one ran. A 63-column rule under a
+    # 39-column roster is how a view stops being compact.
+    rule = print_compact(facts, room, tgt) if view == "compact" \
+        else print_full(facts, tgt)
 
     # `if`, not the `elif` this was. The parked ROWS live in this block, so while
     # the branch above it was live, a single unstamped pane would have taken the
@@ -1246,7 +1573,7 @@ def draw(full=False, auto=False, show_parked=False):
         # A rule, not a blank line: the rows below are a different KIND of thing
         # -- declared, not observed -- and the two must not read as one list that
         # happens to have quiet entries at the bottom.
-        print(f"  {C['dim']}{'─' * (63 + cw)}{C['r']}")
+        print(f"  {C['dim']}{'─' * rule}{C['r']}")
         # COUNTED BY DEFAULT, listed on request. Twelve parked sessions are
         # fourteen lines of a 36-line board, every one of them durable: the names
         # are declared in `fleet.toml`, nothing about them changes between draws,
@@ -1260,7 +1587,6 @@ def draw(full=False, auto=False, show_parked=False):
         # disagree, and that is exactly the kind of thing this board exists to
         # put in front of someone. Collapsing it into the count would hide the one
         # parked fact that is not durable.
-        clash = sorted(n for n in pk if n in names)
         if show_parked:
             print(f"  {C['dim']}parked ({len(pk)}){C['r']}")
             # Its own narrow layout, not the live table's. A parked session has no
@@ -1282,20 +1608,42 @@ def draw(full=False, auto=False, show_parked=False):
 
 def main():
     version_flag()
-    args = sys.argv[1:]
-    full = "--full" in args
-    show_parked = "--parked" in args
-    if "--watch" in args:
-        i = args.index("--watch")
-        every = int(args[i+1]) if len(args) > i+1 and args[i+1].isdigit() else 15
+    ap = argparse.ArgumentParser(
+        prog="fleetboard", description=__doc__.splitlines()[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    # `--full` MOVED. It meant "re-run the slow sources" until 0.13.0 and now
+    # means "draw the full view", because a board with two views cannot have two
+    # meanings for that word and the layout one is what a reader guesses. The
+    # old behavior is `--refresh`, and the change is visible rather than silent:
+    # the footer has always printed the age of those two sources, so a `--full`
+    # typed from muscle memory says `as of 4m ago` instead of `as of 0s ago`.
+    ap.add_argument("--refresh", action="store_true",
+                    help="re-run the slow sources now (cluster work, context sizes; ~6 s)")
+    v = ap.add_mutually_exclusive_group()
+    v.add_argument("--view", choices=fc.BOARD_VIEWS,
+                   help="which view to draw (default: auto, from the terminal height)")
+    v.add_argument("--full", dest="view", action="store_const", const="full",
+                   help="shorthand for --view full")
+    v.add_argument("--compact", dest="view", action="store_const", const="compact",
+                   help="shorthand for --view compact")
+    ap.add_argument("--parked", action="store_true",
+                    help="also list the parked sessions (counted by default)")
+    ap.add_argument("--watch", nargs="?", const=15, type=int, metavar="N",
+                    help="redraw every N seconds (default 15)")
+    a = ap.parse_args()
+
+    refresh = a.refresh
+    if a.watch is not None:
         try:
             while True:
-                print("\033[2J\033[H", end=""); draw(full, auto=True, show_parked=show_parked); full = False
-                time.sleep(every)
+                print("\033[2J\033[H", end="")
+                draw(refresh, auto=True, show_parked=a.parked, view=a.view)
+                refresh = False
+                time.sleep(a.watch)
         except KeyboardInterrupt:
             pass
     else:
-        draw(full, show_parked=show_parked)
+        draw(refresh, show_parked=a.parked, view=a.view)
 
 if __name__ == "__main__":
     main()
