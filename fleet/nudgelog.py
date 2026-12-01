@@ -27,11 +27,16 @@ def _when(rec):
 # its reader by another route and nothing is missing.
 #
 # That is recorded structurally, as `notified_otherwise`, by the one program that
-# can know it. **Exit code cannot stand in for it.** The decline shares code 2 with
-# caller errors that ARE holes -- a line over the 200-character limit (2026-09-30),
-# a malformed job id (2026-10-04) -- so bucketing on the code would trade this
-# defect for its mirror image, and the mirror image is the dangerous one: a real
-# hole rendered as fine.
+# can know it, and a READER of the log uses that field and never an exit code.
+#
+# `fleetnudge` has exited 6 for this decline since 2026-12-01 (`fleet/nudgeexit.py`),
+# so a LIVE CALLER -- `fleetmail`, a watcher -- can tell it from a refusal at the
+# moment it happens, and `fleetmail` now writes the field here from that code. That
+# does not make the code usable from here. The log outlives the process: a record
+# written before the split carries code 2 for both, and a record is read days later
+# by a tool that never saw the exit. Bucketing these rows on the number would trade
+# this defect for its mirror image, and the mirror image is the dangerous one -- a
+# real hole rendered as fine.
 #
 # LEGACY, and it is a parse of prose: records written before 2026-10-15 carry no
 # such field, only the sentence. The sentence is matched exactly and pinned by a

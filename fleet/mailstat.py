@@ -75,6 +75,34 @@ def read_delivered(state):
     return d, None
 
 
+def _resolved(v):
+    """A not-delivered record that needs nothing further.
+
+    Two ways, and they are not the same claim. `acked` is the session saying it
+    read the message. `notified_otherwise` is `fleetnudge` saying the line was
+    never typed BECAUSE the session was already being told -- the fetch ran
+    inside the recipient session, whose in-session task carries the news. The
+    second was unrepresentable here until 2026-12-01: `fleetmail` called
+    `fleetnudge`, got that decline, and wrote `nudged: false` and nothing else,
+    so the record could not distinguish "nobody was told" from "told by another
+    route". A human was asked about a message the tooling already knew had
+    arrived, every poll, until somebody acked it by hand.
+    """
+    return bool(v.get("acked") or v.get("notified_otherwise"))
+
+
+def not_delivered(recs):
+    """Sorted keys whose drop was written, whose session was never told, and which
+    nothing has resolved since -- the ones a retry should pick up.
+
+    Quarantined mail is NOT here. It was held deliberately, and retrying it would
+    be the tool quietly overruling its own guard.
+    """
+    return sorted(k for k, v in recs.items()
+                  if isinstance(v, dict) and v.get("outcome") != "quarantined"
+                  and v.get("nudged") is False and not _resolved(v))
+
+
 def needs_human(recs):
     """[(key, what, detail)] for mail that arrived and reached nobody.
 
@@ -88,14 +116,15 @@ def needs_human(recs):
     existed says nothing about whether the session was told, and guessing would
     turn every old message into an alarm nothing can clear. An `acked` record is
     resolved however the nudge went -- the session can only have acked by having
-    read it.
+    read it, and so is one the nudge declined because the session was already
+    being told. `_resolved` holds both, so this and `not_delivered` cannot drift.
     """
     out = []
     for key in sorted(recs):
         v = recs[key] if isinstance(recs.get(key), dict) else {}
         if v.get("outcome") == "quarantined":
             what, why = "quarantined", v.get("reason") or v.get("detail")
-        elif v.get("nudged") is False and not v.get("acked"):
+        elif v.get("nudged") is False and not _resolved(v):
             what, why = "not delivered", v.get("detail") or v.get("reason")
         else:
             continue

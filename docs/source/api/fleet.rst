@@ -18,6 +18,7 @@ Submodules
    fleet.identity
    fleet.kernels
    fleet.mailstat
+   fleet.nudgeexit
    fleet.nudgelog
    fleet.panes
    fleet.pending

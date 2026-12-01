@@ -55,6 +55,7 @@ import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, textwrap,
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from fleet import config as fc
 from fleet import mailstat
+from fleet import nudgeexit
 from fleet import version_flag
 
 CFG = fc.load()
@@ -403,7 +404,19 @@ def write_inbox(fleet):
     return inbox_path(fleet)
 
 def nudge(session, msg_id, line, mail_from, go, wait=1800):
-    """Ask fleetnudge to type one line. Returns (ok, detail)."""
+    """Ask fleetnudge to type one line. Returns (ok, detail, informed).
+
+    `informed` is the third answer, and it is neither of the other two. The line
+    was not typed and nothing is missing: `fleetnudge` was running inside the
+    session it would have typed into, so that session's own in-session task
+    carries the news. Read from the exit code (`fleet/nudgeexit.py`) rather than
+    from the sentence -- the sentence is an f-string in another tool.
+
+    Until 2026-12-01 that case was indistinguishable here from a real failure,
+    and the record said only `nudged: false`. Every such message then sat at
+    `needs a human` on the board and was re-nudged on every poll, until a human
+    acked by hand something that had arrived the first time.
+    """
     cmd = [os.path.join(BIN, "fleetnudge"), session, msg_id, line,
            "--mail-from", mail_from, "--wait", str(wait)]
     if go:
@@ -417,7 +430,8 @@ def nudge(session, msg_id, line, mail_from, go, wait=1800):
     # which says nothing about why the line did not arrive.
     why = next((l for l in lines if "NOT DELIVERED" in l or l.startswith("REFUSED")),
                lines[-1] if lines else f"fleetnudge exit {r.returncode}")
-    return r.returncode == 0, why
+    return (r.returncode == nudgeexit.OK, why,
+            r.returncode == nudgeexit.INFORMED)
 
 # One line, because a message is one line. It says what changed only by pointing:
 # the notes are the payload and they live at the release page, which is the same
@@ -625,9 +639,10 @@ def retry_undelivered(a, seen):
     have reproduced the defect exactly: something that only works when somebody
     thinks to look again.
     """
-    stuck = sorted(k for k, v in seen.items()
-                   if v.get("nudged") is False and not v.get("acked")
-                   and v.get("outcome") != "quarantined")
+    # The same definition the board and `fleetwatch` use, asked of `mailstat`
+    # rather than spelled again here. A fourth copy of "nobody was told" is a
+    # fourth chance for it to drift away from the other three.
+    stuck = mailstat.not_delivered(seen)
     if not stuck:
         return 0
     print(f"  {len(stuck)} undelivered from an earlier fetch; retrying the nudge")
@@ -655,11 +670,14 @@ def retry_undelivered(a, seen):
             with open(drop, "w") as f:
                 f.write(HEADER.format(frm=head["from"]) + "\n"
                         + "".join(f"{k}: {v}\n" for k, v in head.items()) + "\n" + body + "\n")
-        sent, why = nudge(session, os.path.basename(path)[:40], line,
-                          head["from"], True, a.retry_wait)
-        amend(rel, nudged=sent, detail=why, retried_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-        print(f"    {session}: {'nudged at last' if sent else 'still not typeable'} -- {why}")
-        left += not sent
+        sent, why, informed = nudge(session, os.path.basename(path)[:40], line,
+                                    head["from"], True, a.retry_wait)
+        amend(rel, nudged=sent, notified_otherwise=informed, detail=why,
+              retried_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        print(f"    {session}: "
+              f"{'nudged at last' if sent else 'already told by its own task' if informed else 'still not typeable'}"
+              f" -- {why}")
+        left += not (sent or informed)
     return left
 
 def do_fetch(a):
@@ -721,15 +739,19 @@ def do_fetch(a):
         with open(drop, "w") as f:
             f.write(HEADER.format(frm=head["from"]) + "\n"
                     + "".join(f"{k}: {v}\n" for k, v in head.items()) + "\n" + body + "\n")
-        sent, why = nudge(session, os.path.basename(path)[:40], line, head["from"], True, a.nudge_wait)
+        sent, why, informed = nudge(session, os.path.basename(path)[:40], line,
+                                    head["from"], True, a.nudge_wait)
         # `sender` and `session` are written down rather than left to be read back
         # out of the filename this tool also built: a board that needs to name who
         # was not told would otherwise re-derive from a slug, and two derivations
         # of one fact is the family this repository keeps finding.
+        # `notified_otherwise` is written on every record, true or false, for the
+        # reason `fleetnudge` writes it on every one of its own: an absent key
+        # cannot say whether this message predates the field or lost its news.
         record(rel, outcome="delivered", drop=drop, nudged=sent, detail=why,
-               sender=head["from"], session=session)
-        print(f"    {'nudged' if sent else 'NOT NUDGED'}: {why}")
-        problems += not sent
+               notified_otherwise=informed, sender=head["from"], session=session)
+        print(f"    {'nudged' if sent else 'not nudged, already told' if informed else 'NOT NUDGED'}: {why}")
+        problems += not (sent or informed)
     if a.go:
         idx = write_inbox(MAIL["fleet"])
         push(f"inbox: {MAIL['fleet']} after fetch", [os.path.relpath(idx, MAIL["clone"])])

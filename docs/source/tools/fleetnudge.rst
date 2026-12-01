@@ -34,8 +34,12 @@ instruction or approval: the session checks the job and reports, and takes no ot
 action on the line's authority. ``TEXT`` is one line of printable characters, at most
 200 of them.
 
-Refused (exit 2)
-----------------
+Refused (exit 2): the request will not work as written
+------------------------------------------------------
+
+Re-running any of these unchanged refuses again. This is the only exit code that
+answers "is the line I mean to send one this tool would ever accept?", which is what
+an arm-time check asks — see :ref:`fleetnudge-exit-codes`.
 
 - a name with no ``[colors]`` entry, or one that is ``[parked]`` or ``[retired]``
 - a session whose brief says ``Kind: coordinator`` — **unless** the line is relayed
@@ -45,12 +49,23 @@ Refused (exit 2)
 - a ``JOB`` that no watcher registered for ``SESSION`` (:doc:`fleetregister`), again
   except for relayed mail, which has no watcher — :doc:`fleetmail` checks its own
   allowlist before calling this, and the tag says the line came from another fleet
+- a bad job id, or empty, long or multi-line ``TEXT``
+
+Not typeable as things stand (exit 5)
+-------------------------------------
+
+The request is fine and the caller has nothing to change; this *session* is not one
+the tool will type into right now.
+
 - a background session (``claude attach``), or more than one session with the name
+- a transcript that cannot be verified, since delivery could not be confirmed
+
+Already told (exit 6)
+---------------------
+
 - the session running the tool, judged by process ancestry. A ``setsid``'d watcher
   inherits its session's ``CLAUDE_CODE_SESSION_ID`` but is not inside it, so that
   variable is deliberately not used.
-- a transcript that cannot be verified, since delivery could not be confirmed
-- a bad job id, or empty, long or multi-line ``TEXT``
 
 **One refusal is not a failure to deliver, and it is the only one.** When the tool
 is running *inside* the session it would type into, the in-session task doing the
@@ -214,18 +229,58 @@ Because it silences an alarm, three things are deliberate:
 ``fleetwatch`` counts what was cleared this way — dim, not red — so the act stays
 visible for as long as the records it covers are in the window.
 
+.. _fleetnudge-exit-codes:
+
 Exit codes
 ----------
+
+The caller is almost always a detached watcher or :doc:`fleetmail`, so the exit code
+*is* the interface: nothing reads the log in time to act on it, and the printed lines
+are prose. They are named once, in ``fleet/nudgeexit.py``, and split by **who must
+act**.
 
 .. list-table::
    :widths: 10 90
 
    * - ``0``
      - delivered and seen in the transcript, or a plan with no blocks
+   * - ``1``
+     - ``--pending`` only: some of what is pending could not be read
    * - ``2``
-     - refused
+     - **refused** — the request will not work as written, and re-running it unchanged
+       refuses again. The caller's to fix.
    * - ``3``
      - the typed line did not read back; the input line was cleared
    * - ``4``
      - not delivered in time: not typeable for the whole wait, or typed but never seen
        in the transcript
+   * - ``5``
+     - the request is fine; this **session** is not one the tool will type into as
+       things stand. Nobody's to fix yet.
+   * - ``6``
+     - not typed, and **nothing is missing**: the tool is running inside the session it
+       would have typed into, whose in-session task already carries the news.
+
+``2``, ``5`` and ``6`` were one number until 2026-12-01, and the cost was paid where
+you would expect. A watcher adopting an arm-time guard — *is the line I will send
+later one this tool would ever accept?* — could not get that answer from the code, so
+it matched ``REFUSED: TEXT is`` out of the printed output. That string is an f-string
+in the tool, not a contract: rewording the refusal would have left every guard built
+on it reporting that it guards while guarding nothing, and nothing would have gone
+red. The guard is now one comparison:
+
+.. code-block:: bash
+
+   # at arm time, with the real TEXT. 2 means the line is wrong and always will be;
+   # anything else is about the session, which is not what we are asking about here.
+   "$B/fleetnudge" "$S" "$J" "$TEXT" >/dev/null 2>&1
+   [ $? -eq 2 ] && { echo "this watcher's line would never be accepted"; exit 1; }
+
+A caller that only wants *did the content reach its reader* asks
+``nudgeexit.reached(code)``, which is true for ``0`` and ``6`` and nothing else.
+
+**A reader of the log uses ``notified_otherwise``, never an exit code.** The log
+outlives the process: records written before the split carry ``2`` for both classes,
+and a record is read days later by a tool that never saw the exit. Bucketing those
+rows on the number would trade this defect for its mirror image — a real delivery
+hole rendered as fine, which is the dangerous direction.

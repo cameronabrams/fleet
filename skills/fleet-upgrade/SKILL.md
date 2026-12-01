@@ -280,6 +280,20 @@ a unit's PATH has none of them:
       sleep 300
     done
 
+**Check the line at arm time, not at 3am.** A watcher's nudge text is usually built
+from a template, and a template that `fleetnudge` will never accept -- over 200
+characters, a stray newline from a captured command -- fails only when the job ends,
+which is the one moment nobody is watching. Run the plan once while arming, and read
+exit 2 and only exit 2: that code means the request will never work as written. Any
+other non-zero is about the session (busy, unverifiable, not there yet) and says
+nothing about the line.
+
+    "$B/fleetnudge" "$S" "$J" "$TEXT" >/dev/null 2>&1
+    [ $? -eq 2 ] && { echo "that nudge line would never be accepted"; exit 1; }
+
+Do not match the printed `REFUSED:` text instead. Those sentences are f-strings in
+the tool, so a guard built on one keeps reporting that it guards after a reword.
+
 Launch it detached, with a log, and keep the watcher's own `$$` as the registered
 pid (see the `setsid -f` note above):
 

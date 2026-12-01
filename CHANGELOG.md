@@ -30,6 +30,44 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Changed
+
+- **`fleetnudge`'s exit codes are split by who must act.** Three different
+  situations shared exit 2: the request will not work as written, the session is
+  not one the tool will type into as things stand, and the session had already
+  been told. The caller is almost always a detached watcher or `fleetmail`, so
+  the exit code *is* the interface — and a production watcher wanting an
+  arm-time check of its nudge line had to match `REFUSED: TEXT is` out of the
+  printed output instead. That is an f-string, not a contract: rewording the
+  refusal would have left every guard built on it reporting that it guards while
+  guarding nothing, with nothing going red. Now **2** is the request (and only
+  the request), **5** is a session that cannot be typed into right now, and
+  **6** is "not typed, and nothing is missing". The codes are named once in
+  `fleet/nudgeexit.py`, with `reached()` for the callers that only want to know
+  whether the content arrived. A reader of the *log* still uses
+  `notified_otherwise` and never an exit code: a record outlives the process
+  that wrote it.
+
+### Fixed
+
+- **`fleetmail` could not record that a session had already been told, so it
+  asked a human about mail that had arrived.** `fleetnudge` declines when it is
+  running inside the session it would type into — that session's own in-session
+  task carries the news — and `fleetmail` turned every non-zero exit into
+  `nudged: false` and nothing else. Such a message then sat at `needs a human`
+  on the board, was re-nudged on every poll of the timer, and cleared only when
+  somebody acked by hand something that had arrived the first time. One such
+  record was live on this machine; it is what made `fleetwatch`'s stuck-mail
+  count non-zero. The delivery record now carries `notified_otherwise`, read
+  from the new exit code rather than parsed out of another tool's prose, on the
+  first delivery and on a retry alike.
+- `fleet/mailstat.py` gained `not_delivered()`, and `fleetmail`'s retry asks it
+  instead of spelling the predicate a fourth time. `needs_human()` and the retry
+  now share one definition of resolved, which is `acked` **or**
+  `notified_otherwise`.
+- The watcher recipe in the `fleet-upgrade` skill now shows the arm-time check,
+  as one comparison against exit 2.
+
 ## [0.11.2] - 2026-12-01
 
 ### Fixed

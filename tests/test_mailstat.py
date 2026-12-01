@@ -149,6 +149,72 @@ class WhatNeedsAHuman(unittest.TestCase):
         self.assertIn("mailstat.needs_human(seen)", src)
 
 
+class ToldAnotherWayIsResolvedToo(unittest.TestCase):
+    """`notified_otherwise` is `fleetnudge` saying the line was never typed
+    BECAUSE the session was already being told -- the fetch ran inside the
+    recipient session, whose own in-session task carries the news.
+
+    It was unrepresentable in this file until 2026-12-01, so such a message read
+    as a delivery hole forever: `fleetmail` re-nudged it on every poll and the
+    board asked a human about it until somebody acked by hand something that had
+    arrived the first time.
+    """
+    def test_it_needs_no_human(self):
+        self.assertEqual(mailstat.needs_human(
+            {"m1": {"outcome": "delivered", "nudged": False,
+                    "notified_otherwise": True}}), [])
+
+    def test_it_is_not_offered_for_retry(self):
+        self.assertEqual(mailstat.not_delivered(
+            {"m1": {"outcome": "delivered", "nudged": False,
+                    "notified_otherwise": True}}), [])
+
+    def test_false_is_not_true(self):
+        """The mirror image. A record carrying the field as False is a message
+        whose news really was lost."""
+        recs = {"m1": {"outcome": "delivered", "nudged": False,
+                       "notified_otherwise": False}}
+        self.assertEqual(len(mailstat.needs_human(recs)), 1)
+        self.assertEqual(mailstat.not_delivered(recs), ["m1"])
+
+
+class WhatAretryShouldPickUp(unittest.TestCase):
+    """`not_delivered` is the retry's half of the same question, kept beside
+    `needs_human` so the two cannot drift. `fleetmail` spelled it a third time
+    inline until 2026-12-01."""
+
+    def test_an_undelivered_message_is_picked_up(self):
+        self.assertEqual(mailstat.not_delivered(
+            {"m1": {"outcome": "delivered", "nudged": False}}), ["m1"])
+
+    def test_quarantined_mail_is_not_retried(self):
+        """It was held deliberately. Retrying it would be the tool overruling its
+        own guard, quietly."""
+        self.assertEqual(mailstat.not_delivered(
+            {"m1": {"outcome": "quarantined", "nudged": False}}), [])
+
+    def test_an_acked_message_is_not_retried(self):
+        self.assertEqual(mailstat.not_delivered(
+            {"m1": {"outcome": "delivered", "nudged": False, "acked": True}}), [])
+
+    def test_a_record_with_no_nudged_field_is_not_retried(self):
+        self.assertEqual(mailstat.not_delivered({"m1": {"outcome": "delivered"}}), [])
+
+    def test_a_record_that_is_not_an_object_does_not_crash_the_reader(self):
+        self.assertEqual(mailstat.not_delivered({"m1": "a string"}), [])
+
+    def test_the_keys_come_back_sorted(self):
+        recs = {k: {"outcome": "delivered", "nudged": False} for k in ("c", "a", "b")}
+        self.assertEqual(mailstat.not_delivered(recs), ["a", "b", "c"])
+
+    def test_the_retry_asks_this_rather_than_spelling_it_again(self):
+        tool = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "bin", "fleetmail")
+        with open(tool) as f:
+            src = f.read()
+        self.assertIn("mailstat.not_delivered(seen)", src)
+
+
 class TheLastArrival(unittest.TestCase):
     def test_the_newest_record_wins(self):
         recs = {"a": {"at": "2026-11-01T10:00:00+0000", "sender": "south/x"},

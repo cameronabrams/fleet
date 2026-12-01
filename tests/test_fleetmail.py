@@ -1,5 +1,6 @@
 import contextlib, io, json, os, subprocess, sys, time, unittest
 from unittest import mock
+from fleet import mailstat
 from tests.support import FakeConfig, load_tool
 
 TOML = """
@@ -31,6 +32,8 @@ class Base(unittest.TestCase):
         self.write("fleets.toml", FLEETS)
         self.nudges = []
         self.nudge_ok = True
+        # The third answer `nudge` can give: not typed, and nothing missing.
+        self.nudge_informed = False
         self.pull_ok = (True, "up to date")
 
     def tearDown(self):
@@ -49,7 +52,8 @@ class Base(unittest.TestCase):
                 mock.patch.object(m, "push", side_effect=lambda msg, paths: (True, "pushed")),
                 mock.patch.object(m, "nudge",
                                   side_effect=lambda s, i, line, frm, go, wait=0:
-                                  (self.nudges.append((s, line, frm)) or (self.nudge_ok, "why")))]
+                                  (self.nudges.append((s, line, frm))
+                                   or (self.nudge_ok, "why", self.nudge_informed)))]
 
     def run_main(self, *argv):
         out = io.StringIO()
@@ -329,7 +333,8 @@ class Loopback(unittest.TestCase):
             st.enter_context(mock.patch.object(
                 mod, "nudge",
                 side_effect=lambda s, i, line, frm, go, wait=0:
-                    ((nudges if nudges is not None else []).append((s, line, frm)) or (True, "typed"))))
+                    ((nudges if nudges is not None else []).append((s, line, frm))
+                     or (True, "typed", False))))
             st.enter_context(mock.patch.object(sys, "argv", ["fleetmail", *argv]))
             st.enter_context(contextlib.redirect_stdout(out))
             try:
@@ -421,6 +426,135 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ANudgeDeclinedBecauseTheSessionWasAlreadyToldIsNotAFailure(Base):
+    """`fleetnudge` declines when it is running inside the session it would type
+    into: that session's own in-session task already carries the news. Nothing is
+    missing, and the message arrived.
+
+    This tool could not express that. It asked `fleetnudge`, got a non-zero exit,
+    and wrote `nudged: false` -- the same record a real failure writes. So every
+    message delivered that way sat at `needs a human` on the board, was re-nudged
+    on every poll of the timer, and cleared only when somebody acked by hand
+    something that had arrived the first time. One such record was live on this
+    machine on 2026-12-01; it is what made `fleetwatch`'s count non-zero.
+
+    The fix is `fleetnudge`'s own exit code 6, read here and written down -- not a
+    parse of the sentence it prints, which is an f-string in another tool.
+    """
+    def setUp(self):
+        super().setUp()
+        self.nudge_ok = False
+        self.nudge_informed = True
+        self.write("mail/north/20260918T1200-south-coord-hits.md", message())
+
+    def recs(self):
+        with open(self.m.DELIVERED) as f:
+            return json.load(f)
+
+    def rec(self):
+        return next(iter(self.recs().values()))
+
+    def test_the_record_says_the_session_was_told_another_way(self):
+        code, out = self.run_main("fetch", "--go")
+        self.assertEqual(code, 0, out)
+        r = self.rec()
+        self.assertIs(r["nudged"], False, "the line really was not typed")
+        self.assertIs(r["notified_otherwise"], True, r)
+
+    def test_it_is_not_counted_as_a_problem_by_the_fetch(self):
+        """Exit 5 is this tool saying something needs a person."""
+        code, out = self.run_main("fetch", "--go")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("NOT NUDGED", out)
+
+    def test_nobody_is_asked_about_it(self):
+        self.run_main("fetch", "--go")
+        self.assertEqual(mailstat.needs_human(self.recs()), [])
+        code, out = self.run_main("inbox")
+        self.assertNotIn("needs a human", out)
+
+    def test_it_is_not_re_nudged_on_the_next_fetch(self):
+        """The cost that repeated: a retry every poll, forever, of a message that
+        was delivered."""
+        self.run_main("fetch", "--go")
+        self.nudges.clear()
+        code, out = self.run_main("fetch", "--go")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.nudges, [], out)
+
+    def test_a_real_failure_is_still_all_of_those_things(self):
+        """The mirror image, and the dangerous one. A version that wrote
+        `notified_otherwise: true` for every non-zero exit would pass every test
+        above and silence every genuine delivery hole."""
+        self.nudge_informed = False
+        code, out = self.run_main("fetch", "--go")
+        self.assertEqual(code, 5, out)
+        self.assertIn("NOT NUDGED", out)
+        self.assertIs(self.rec()["notified_otherwise"], False)
+        self.assertEqual(len(mailstat.needs_human(self.recs())), 1)
+        self.nudges.clear()
+        self.run_main("fetch", "--go")
+        self.assertEqual(len(self.nudges), 1, "a real failure stopped being retried")
+
+    def test_a_retry_that_finds_the_session_already_told_records_it(self):
+        """The same fix on the other path. A message whose FIRST nudge failed for
+        a real reason, and whose retry then runs inside the recipient session,
+        would otherwise be re-nudged on every poll for ever: the retry amended
+        `nudged` and dropped the reason it was false."""
+        self.nudge_informed = False
+        code, out = self.run_main("fetch", "--go")          # a genuine failure
+        self.assertEqual(code, 5, out)
+        self.assertIs(self.rec()["notified_otherwise"], False)
+
+        self.nudge_informed = True                          # the retry is declined
+        self.nudges.clear()
+        code, out = self.run_main("fetch", "--go")
+        self.assertEqual(len(self.nudges), 1, "the retry did not run")
+        self.assertEqual(code, 0, out)
+        self.assertIs(self.rec()["notified_otherwise"], True, self.rec())
+
+        self.nudges.clear()
+        code, out = self.run_main("fetch", "--go")
+        self.assertEqual(self.nudges, [], "it was retried again after arriving")
+        self.assertEqual(mailstat.needs_human(self.recs()), [])
+
+    def test_the_field_is_written_even_when_false(self):
+        """An absent key cannot say whether a record predates the field or lost
+        its news -- the same reason `fleetnudge` writes it on every record."""
+        self.nudge_informed = False
+        self.nudge_ok = True
+        self.run_main("fetch", "--go")
+        self.assertIn("notified_otherwise", self.rec())
+
+
+class TheExitCodeIsWhatTellsThemApart(Base):
+    """`nudge()` reads `fleetnudge`'s exit code, not its printed sentence.
+
+    Every other way of telling these apart is a parse of prose written in another
+    file: `REFUSED: TEXT is` and `NOT DELIVERED: this is running inside the
+    session itself` are f-strings, and rewording either would silently change
+    what this tool records.
+    """
+    def ask(self, returncode, stdout="  NOT DELIVERED: something\n"):
+        done = subprocess.CompletedProcess([], returncode, stdout, "")
+        with mock.patch.object(self.m.subprocess, "run", return_value=done):
+            return self.m.nudge("alpha", "id", "line", "south/coord", True)
+
+    def test_zero_is_delivered(self):
+        ok, _why, informed = self.ask(0)
+        self.assertEqual((ok, informed), (True, False))
+
+    def test_six_is_told_another_way(self):
+        ok, _why, informed = self.ask(self.m.nudgeexit.INFORMED)
+        self.assertEqual((ok, informed), (False, True))
+
+    def test_every_other_non_zero_is_a_failure(self):
+        for code in (self.m.nudgeexit.REFUSED, self.m.nudgeexit.NO_PANE,
+                     self.m.nudgeexit.READBACK, self.m.nudgeexit.TIMEOUT):
+            ok, _why, informed = self.ask(code)
+            self.assertEqual((ok, informed), (False, False), code)
+
+
 class AFailedNudgeUsedToBePermanent(Base):
     """The file was written, the nudge failed, and nothing ever looked again.
 
@@ -489,7 +623,7 @@ class AFailedNudgeUsedToBePermanent(Base):
             self.m, "nudge",
             side_effect=lambda s, i, line, frm, go, wait=0:
             (self.waits.append(wait) or self.nudges.append((s, line, frm))
-             or (self.nudge_ok, "why")))
+             or (self.nudge_ok, "why", self.nudge_informed)))
         return p
 
     def test_the_retry_budget_is_short_not_long(self):

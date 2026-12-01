@@ -287,6 +287,31 @@ Quarantined messages are not retried: quarantine is a refusal, not a transient f
 A record with no ``nudged`` key at all was never at the delivery stage and is likewise
 left alone — *never tried* and *tried and failed* are different states.
 
+Which records those are is asked of ``fleet/mailstat.py``
+(``not_delivered``), the same module the board and :doc:`fleetwatch` ask. It was
+spelled out again here until 2026-12-01, which made four copies of *nobody was told*
+and four chances for one of them to drift.
+
+A nudge declined because the session was already being told
+-----------------------------------------------------------
+
+:doc:`fleetnudge` declines when it is running *inside* the session it would type into:
+that session's own in-session task already carries the news, so nothing is missing. It
+exits ``6`` for that (:ref:`fleetnudge-exit-codes`), and this tool records it as
+``notified_otherwise: true`` beside ``nudged: false``. Both are true — the line really
+was not typed, and the message really did arrive.
+
+Until 2026-12-01 the record could not say the second thing. Any non-zero exit became
+``nudged: false`` and nothing else, so such a message sat at ``needs a human``, was
+re-nudged on **every** poll of the timer, and cleared only when somebody acked by hand
+something that had arrived the first time. One such record was live on this machine on
+the day this was written; it is what made :doc:`fleetwatch`'s stuck-mail count non-zero.
+
+The field is read from the exit code, not from the sentence ``fleetnudge`` prints:
+that sentence is an f-string in another tool. And it is written on every record, true
+or false, for the reason ``fleetnudge`` writes it on every one of its own — an absent
+key cannot say whether a record predates the field or lost its news.
+
 ``ack`` resolves the record
 ---------------------------
 

@@ -311,13 +311,21 @@ class OneTypistAtATime(Base):
 
 
 class Refuse(Base):
-    def refused(self, text, *argv, job="123456", msg="round 4 finished", pushes=1):
+    """Every way the line does not get typed, and the code each one exits with.
+
+    The default `code` is 2 -- the request will not work as written -- and the
+    tests that pass something else are the point of the split: an unverifiable
+    transcript is not a fault in the caller's line, and must not answer an
+    arm-time check of that line with the same number.
+    """
+    def refused(self, text, *argv, job="123456", msg="round 4 finished", pushes=1,
+                code=2):
         """`pushes` is 1 for every refusal but one, and the default is the point:
         a refusal means nobody was told, so the human hears of it by the fallback
         channel. The exception is the session that was told by its own in-session
         task -- see `test_inside_the_session`."""
-        code, out = self.go(msg, *argv, job=job)
-        self.assertEqual(code, 2, out)
+        got, out = self.go(msg, *argv, job=job)
+        self.assertEqual(got, code, out)
         self.assertIn(text, out)
         self.assertEqual(self.keys(), [])
         self.assertEqual(len(self.pushes), pushes)     # --go: the human still hears of it
@@ -366,12 +374,12 @@ class Refuse(Base):
 
     def test_background_session(self):
         self.agents.append({"name": "alpha", "kind": "background", "sessionId": "bbbb"})
-        self.refused("background session")
+        self.refused("background session", code=5)
 
     def test_duplicate_name(self):
         self.procs.append((4343, "/w", ["claude", "--name", "alpha"]))
         self.agents.append({"pid": 4343, "name": "alpha", "sessionId": "x", "kind": "interactive"})
-        self.refused("2 sessions answer")
+        self.refused("2 sessions answer", code=5)
 
     def test_inside_the_session(self):
         """The one refusal that sends NO push. Every other one here means nobody
@@ -380,12 +388,12 @@ class Refuse(Base):
         that session's transcript. `fleetnudge: alpha not reached` would be false
         on the phone for exactly the reason it was false on the board."""
         self.ancestors = {4242}
-        self.refused("inside the session itself", pushes=0)
+        self.refused("inside the session itself", pushes=0, code=6)
 
     def test_unverified_transcript(self):
         self.agents = None
         with mock.patch.object(self.n, "session_name", return_value=("alpha", UUID, "UNVERIFIED: guess")):
-            self.refused("transcript not verified")
+            self.refused("transcript not verified", code=5)
 
     def test_plan_refusal_sends_nothing(self):
         code, out = self.run_main("alpha", "999999", "done")
@@ -536,7 +544,7 @@ class ADurableRecord(Base):
         exists to stop."""
         self.ancestors = {4242}
         code, out = self.go()
-        self.assertEqual(code, 2, out)
+        self.assertEqual(code, 6, out)
         self.assertEqual(self.pend(), ([], 0), out)
 
     def test_delivering_the_news_clears_it(self):
@@ -619,14 +627,16 @@ class NotDeliveredIsNotAlwaysLost(Base):
     def test_the_record_says_the_news_was_not_lost(self):
         self.ancestors = {4242}
         code, out = self.go()
-        self.assertEqual(code, 2, out)
+        self.assertEqual(code, 6, out)
         bad = [r for r in self.log() if r["outcome"] == "not delivered"]
         self.assertEqual(len(bad), 1, out)
         self.assertIs(bad[0]["notified_otherwise"], True)
 
-    def test_a_caller_error_sharing_the_exit_code_is_still_lost(self):
-        """The mirror image, and the dangerous one. Exit code 2 is not evidence of
-        anything here: this must stay a hole."""
+    def test_a_caller_error_no_longer_shares_the_exit_code_and_is_still_lost(self):
+        """The mirror image, and the dangerous one. This kept exit 2 when the
+        in-session decline moved off it, and it must stay a hole either way: the
+        log field is what `fleetwatch` reads, because a record is read long after
+        the exit code that produced it is gone."""
         code, out = self.go("x" * 500)
         self.assertEqual(code, 2, out)
         bad = [r for r in self.log() if r["outcome"] == "not delivered"]
@@ -647,7 +657,7 @@ class NotDeliveredIsNotAlwaysLost(Base):
         self.agents.append({"pid": 4343, "name": "alpha", "sessionId": "x",
                             "kind": "interactive", "status": "idle"})
         code, out = self.go()
-        self.assertEqual(code, 2, out)
+        self.assertEqual(code, 5, out)
         bad = [r for r in self.log() if r["outcome"] == "not delivered"]
         self.assertEqual(len(bad), 1, out)
         self.assertIn("sessions answer", bad[0]["reason"])
@@ -665,7 +675,7 @@ class NotDeliveredIsNotAlwaysLost(Base):
         """
         self.ancestors = {4242}
         code, out = self.go()
-        self.assertEqual(code, 2, out)
+        self.assertEqual(code, 6, out)
         self.assertEqual(self.pushes, [],
                          "pushed `not reached` for a session that was reached")
         bad = [r for r in self.log() if r["outcome"] == "not delivered"]
@@ -710,9 +720,84 @@ class NotDeliveredIsNotAlwaysLost(Base):
         nudge as possible merely because the refusal was renamed."""
         self.ancestors = {4242}
         code, out = self.run_main("alpha", "123456", "done")
-        self.assertEqual(code, 2, out)
+        self.assertEqual(code, 6, out)
         self.assertIn("REFUSED", out)
         self.assertEqual(self.pushes, [], "a plan sent a push")
+
+
+class TheExitCodeSaysWhoMustAct(Base):
+    """Three different situations shared exit 2, so no caller could branch on it.
+
+    The caller of this tool is almost always a detached watcher or `fleetmail`:
+    the exit code IS the interface, because nothing reads the log in time to act
+    and the printed lines are prose. A watcher arming itself wants one answer --
+    is the line I intend to send later one this tool would ever accept? -- and
+    until 2026-12-01 that answer shared a number with "two sessions answer to
+    that name right now" and with "the session has already been told".
+
+    The cost was measured, not imagined. A production watcher adopting an
+    arm-time guard had to match `REFUSED: TEXT is` out of the printed output.
+    That is an f-string in this file, not a contract: rewording the refusal
+    would have left every guard built on it reporting that it guards while
+    guarding nothing, and no test anywhere would have gone red.
+    """
+    def plan(self, msg="round 4 finished", job="123456"):
+        return self.run_main("alpha", job, msg)[0]
+
+    def test_a_line_this_tool_would_never_accept_is_the_callers_to_fix(self):
+        self.assertEqual(self.plan(msg="x" * 201), self.n.nudgeexit.REFUSED)
+
+    def test_a_pane_it_will_not_type_into_is_not(self):
+        """Nothing is wrong with the request; the caller has nothing to change."""
+        self.agents = None
+        with mock.patch.object(self.n, "session_name",
+                               return_value=("alpha", UUID, "UNVERIFIED: guess")):
+            self.assertEqual(self.plan(), self.n.nudgeexit.NO_PANE)
+
+    def test_being_inside_the_session_is_neither_and_is_not_a_failure(self):
+        self.ancestors = {4242}
+        self.assertEqual(self.plan(), self.n.nudgeexit.INFORMED)
+
+    def test_an_arm_time_guard_on_a_good_line_is_not_tripped_by_the_pane(self):
+        """The guard coord's watcher wanted to write, as one comparison.
+
+        It must pass on a line that is fine, whatever the session happens to be
+        doing. Both halves are asserted: it is not enough that the code differs
+        from REFUSED -- the over-length line beside it has to still BE refused,
+        or the guard passes everything.
+        """
+        self.agents = None
+        with mock.patch.object(self.n, "session_name",
+                               return_value=("alpha", UUID, "UNVERIFIED: guess")):
+            good = self.plan()
+            bad = self.plan(msg="x" * 201)
+        self.assertNotEqual(good, self.n.nudgeexit.REFUSED,
+                            "an unusable pane answered a question about the line")
+        self.assertEqual(bad, self.n.nudgeexit.REFUSED)
+
+    def test_no_two_outcomes_share_a_number(self):
+        """Structural. Re-using a number is how this started."""
+        e = self.n.nudgeexit
+        codes = [e.OK, e.REFUSED, e.READBACK, e.TIMEOUT, e.NO_PANE, e.INFORMED]
+        self.assertEqual(len(set(codes)), len(codes), codes)
+
+    def test_reached_is_true_exactly_where_the_content_arrived(self):
+        e = self.n.nudgeexit
+        self.assertEqual([e.reached(c) for c in (e.OK, e.INFORMED, e.REFUSED,
+                                                 e.NO_PANE, e.READBACK, e.TIMEOUT)],
+                         [True, True, False, False, False, False])
+
+    def test_the_codes_are_not_spelled_again_in_this_tool(self):
+        """A bare number beside `sys.exit` or `give_up` is a second definition,
+        and the second one is what drifts."""
+        import re as _re
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "bin", "fleetnudge")
+        with open(path) as f:
+            src = f.read()
+        bare = [l.strip() for l in src.splitlines()
+                if _re.search(r"(sys\.exit|give_up)\(\s*[0-9]", l)]
+        self.assertEqual(bare, [], bare)
 
 
 class RecordingThatTheNewsArrivedAnotherWay(Base):
