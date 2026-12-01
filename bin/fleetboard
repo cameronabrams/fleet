@@ -68,9 +68,32 @@ BIN = os.path.dirname(os.path.realpath(__file__))
 # which is how it survived its own data loss on 2026-10-03.
 REFRESH = 600
 
+# Read once, like STATE and for the same reason: the escape codes are baked
+# into every format string below, so this is not a value a draw can reconsider.
+# It is also the one setting here that is not fleet state -- it describes the
+# terminal and the reader's preference, neither of which changes under a running
+# `--watch` the way a parked session does.
+BOARD = fc.board(CFG)
+
+def _colored():
+    """Whether to emit ANSI codes. Three sources, most specific first.
+
+    NO_COLOR is honored because this board is read through `less` and captured
+    into files by people who did not write its configuration, and a tool that
+    needs its own setting for what the environment already says is a tool that
+    gets its output piped through `sed`. Presence and non-empty, per no-color.org.
+    """
+    if BOARD["color"] == "never":
+        return False
+    if BOARD["color"] == "always":
+        return True
+    if os.environ.get("NO_COLOR"):
+        return False
+    return sys.stdout.isatty()
+
 C = {"dim":"\033[2m","b":"\033[1m","r":"\033[0m","red":"\033[31m","grn":"\033[32m",
      "yel":"\033[33m","blu":"\033[34m","cyn":"\033[36m"}
-if not sys.stdout.isatty():
+if not _colored():
     C = {k:"" for k in C}
 
 def run(cmd, timeout=20):
@@ -939,6 +962,73 @@ def cache_lines(cache, full, auto):
     return out
 
 
+def session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt):
+    """One record per live session: everything either view needs, derived once.
+
+    The compact and full views are two renderings of ONE set of facts, and this
+    is where that is enforced. They were a single print loop until the compact
+    view existed; the cheapest way to get a board that contradicts itself is to
+    let each view ask the sources again and disagree about a session's state.
+    Two derivations of one fact is the family this repository keeps finding.
+
+    Facts only -- no padding, no truncation, no column widths. What is a `?` and
+    what is blank IS a fact and is decided here, because that distinction is the
+    board's whole doctrine and must not depend on which view is drawing.
+    """
+    out = []
+    for n in names:
+        pa, ag = (p or {}).get(n), (a or {}).get(n)
+        st = (ag or {}).get("status", "?")
+        # The binary this session is RUNNING, which is not what is installed and
+        # not what it was launched with. `claude agents` is the only source for
+        # the pid, so a session it could not report has an unknown version --
+        # rendered `?`, never silently as current.
+        sv = versions.of_pid((ag or {}).get("pid"))
+        out.append({
+            "name": n,
+            "mark": "*" if pa and pa["current"] else " ",
+            "win": f"{pa['win']}:{pa['winname']}" if pa else "?",
+            "state": st,
+            "state_color": C['yel'] if st == "busy" else (C['dim'] if st == "idle"
+                                                          else C['red']),
+            "ver": sv,
+            "ver_stale": versions.is_stale(sv, tgt),
+            # Gentle on purpose: a session one release behind is a thing to do
+            # later, not a fault. Current versions are dimmed so they recede and
+            # only the ones worth acting on carry color; unknown stays dim too,
+            # because the red in this palette is reserved for a source that failed.
+            "ver_color": C['yel'] if versions.is_stale(sv, tgt) else C['dim'],
+            "ctx": f"{ctx[n]}k" if ctx and n in ctx else "?",
+            # From `claude agents`, the only source here that knows it. A session
+            # it could not report has no cwd to show -- blank, not `?`: `?` is
+            # this board's word for a value a source failed to give, and an agent
+            # that is not in the listing at all has already been reported as `?`
+            # in `state`.
+            "cwd": (ag or {}).get("cwd", ""),
+            "pid": (ag or {}).get("pid"),
+            "jobs": jobs_by.get(n, []) if jobs_known else None,
+        })
+    return out
+
+
+def work_phrase(f):
+    """The full view's work column: a sentence, because it has the width for one.
+
+    `jobs is None` means the cluster query failed, which is not the same as a
+    session with nothing running -- unknown, never an empty column.
+    """
+    if f["jobs"] is None:
+        return f"{C['dim']}?{C['r']}"
+    js = f["jobs"]
+    if not js:
+        return ""
+    bad = [j for j in js if not j["watched"]]
+    s = f"{len(js)} job(s), {sum(int(j['tasks']) for j in js)} tasks"
+    if bad:
+        s += f"  {C['red']}{len(bad)} UNWATCHED{C['r']}"
+    return s
+
+
 def draw(full=False, auto=False, show_parked=False):
     p, a = panes(), agents()
     cache = load_cache() if not full else None
@@ -1128,6 +1218,7 @@ def draw(full=False, auto=False, show_parked=False):
     for j in raw_jobs or []:
         jobs_by.setdefault(j["owner"], []).append(j)
     ctx = (cache or {}).get("ctx")
+    facts = session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt)
 
     # 2 (mark) + 21 + 14 + 9 + 9 + 6 + 2 fixed, then cwd, then the variable work
     # column. cwd sits before `work` and not after it: `work` has no fixed width,
@@ -1135,44 +1226,15 @@ def draw(full=False, auto=False, show_parked=False):
     cw = cwd_width(63 + 12)
     print(f"  {C['dim']}{'session':<22}{'win':<14}{'state':<9}{'ver':<9}"
           f"{'ctx':>6}  {'cwd':<{cw}}  work{C['r']}")
-    for n in names:
-        pa, ag = (p or {}).get(n), (a or {}).get(n)
-        st = (ag or {}).get("status", "?")
-        col = C['yel'] if st == "busy" else (C['dim'] if st == "idle" else C['red'])
-        mark = "*" if pa and pa["current"] else " "
-        win = f"{pa['win']}:{pa['winname']}" if pa else "?"
-        k = f"{ctx[n]}k" if ctx and n in ctx else "?"
-        # The binary this session is RUNNING, which is not what is installed and
-        # not what it was launched with. `claude agents` is the only source for
-        # the pid, so a session it could not report has an unknown version --
-        # rendered `?`, never silently as current.
-        sv = versions.of_pid((ag or {}).get("pid"))
-        stale = versions.is_stale(sv, tgt)
-        # Gentle on purpose: a session one release behind is a thing to do later,
-        # not a fault. Current versions are dimmed so they recede and only the
-        # ones worth acting on carry color; unknown stays dim too, because the
-        # red in this palette is reserved for a source that failed.
-        vcol = C['yel'] if stale else C['dim']
-        if not jobs_known:
-            work = f"{C['dim']}?{C['r']}"       # unknown, never an empty column
-        else:
-            js = jobs_by.get(n, [])
-            work = ""
-            if js:
-                bad = [j for j in js if not j["watched"]]
-                work = f"{len(js)} job(s), {sum(int(j['tasks']) for j in js)} tasks"
-                if bad: work += f"  {C['red']}{len(bad)} UNWATCHED{C['r']}"
-        # From `claude agents`, the only source here that knows it. A session it
-        # could not report has no cwd to show -- blank, not `?`: `?` is this
-        # board's word for a value a source failed to give, and an agent that is
-        # not in the listing at all has already been reported as `?` in `state`.
-        d = short_path((ag or {}).get("cwd", ""), cw)
+    for f in facts:
         # rstrip: `work` is empty for most sessions, and the cwd column is padded
         # to its full width before it, so every quiet row would otherwise end in
         # a run of spaces -- which `git diff`, `grep` and a copy-paste all keep.
-        print((f"  {mark}{n:<21}{win:<14}{col}{st:<9}{C['r']}"
-               f"{vcol}{(sv or '?'):<9}{C['r']}{k:>6}  "
-               f"{C['dim']}{d:<{cw}}{C['r']}  {work}").rstrip())
+        print((f"  {f['mark']}{f['name']:<21}{f['win']:<14}"
+               f"{f['state_color']}{f['state']:<9}{C['r']}"
+               f"{f['ver_color']}{(f['ver'] or '?'):<9}{C['r']}{f['ctx']:>6}  "
+               f"{C['dim']}{short_path(f['cwd'], cw):<{cw}}{C['r']}  "
+               f"{work_phrase(f)}").rstrip())
 
     # `if`, not the `elif` this was. The parked ROWS live in this block, so while
     # the branch above it was live, a single unstamped pane would have taken the

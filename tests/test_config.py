@@ -83,6 +83,37 @@ class Context(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(fc.ConfigError):
                 self.ctx(body)
 
+class Board(unittest.TestCase):
+    def board(self, body):
+        return fc.board(tomllib.loads(body))
+
+    def test_defaults(self):
+        b = self.board("")
+        self.assertEqual((b["view"], b["compact_rows"], b["color"]),
+                         ("auto", 0, "auto"))
+
+    def test_override_one_key(self):
+        b = self.board('[board]\nview = "compact"\n')
+        self.assertEqual((b["view"], b["color"]), ("compact", "auto"))
+
+    def test_a_row_count_of_zero_is_the_derived_one(self):
+        """0 is not "no rows". It is this board's word for "as many as fit",
+        which is the whole point of the setting being optional."""
+        self.assertEqual(self.board('[board]\ncompact_rows = 0\n')["compact_rows"], 0)
+
+    def test_invalid(self):
+        for body in ('[board]\nveiw = "compact"\n',
+                     '[board]\nview = "tiny"\n',
+                     '[board]\ncolor = "yes"\n',
+                     '[board]\ncompact_rows = -1\n',
+                     '[board]\ncompact_rows = "12"\n',
+                     # `compact_rows = true` reads like a switch and is not one.
+                     # Python would take it as 1 and draw a one-row board.
+                     '[board]\ncompact_rows = true\n'):
+            with self.subTest(body=body), self.assertRaises(fc.ConfigError):
+                self.board(body)
+
+
 class Notify(unittest.TestCase):
     def test_unconfigured_and_defaults(self):
         self.assertEqual(fc.notify({}), {})

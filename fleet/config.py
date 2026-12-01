@@ -244,6 +244,52 @@ def context(cfg):
         raise ConfigError("[context] compact_focus must be one line of text")
     return out
 
+BOARD_DEFAULTS = {
+    "view": "auto",
+    "compact_rows": 0,
+    "color": "auto",
+}
+BOARD_VIEWS = ("auto", "compact", "full")
+BOARD_COLORS = ("auto", "always", "never")
+
+def board(cfg):
+    """[board]: how fleetboard chooses a view, and whether it colors its output.
+
+    `view` is `auto` by default, which picks compact or full from the terminal
+    height READ AT DRAW TIME -- a pane that was resized under a running
+    `--watch` gets the view its current size deserves. `compact` and `full` pin
+    it; the command-line flags outrank both.
+
+    `compact_rows` is an escape hatch and is normally 0, meaning "as many
+    session rows as the pane has left". A fixed count is wrong at 25 rows and
+    wrong again at 62, so it exists for a terminal whose reported size lies, not
+    as a thing to tune.
+
+    `color` is `auto`: colored to a terminal, plain to a pipe. `never` is the
+    same as setting NO_COLOR in the environment, and `always` keeps the codes
+    when the output is redirected -- for `less -R`, and for capturing what the
+    screen actually looked like.
+    """
+    raw = cfg.get("board", {})
+    unknown = sorted(set(raw) - set(BOARD_DEFAULTS))
+    if unknown:
+        raise ConfigError(f"[board] unknown key(s): {', '.join(unknown)} "
+                          f"(known: {', '.join(BOARD_DEFAULTS)})")
+    out = dict(BOARD_DEFAULTS, **raw)
+    if out["view"] not in BOARD_VIEWS:
+        raise ConfigError(f"[board] view must be one of {', '.join(BOARD_VIEWS)}, "
+                          f"got {out['view']!r}")
+    if out["color"] not in BOARD_COLORS:
+        raise ConfigError(f"[board] color must be one of {', '.join(BOARD_COLORS)}, "
+                          f"got {out['color']!r}")
+    n = out["compact_rows"]
+    # `isinstance(True, int)` is True, and `compact_rows = true` is a plausible
+    # typo for a key that reads like a switch. It must not become 1 row.
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        raise ConfigError(f"[board] compact_rows must be a non-negative integer, got {n!r}")
+    return out
+
+
 def write_verified(path, text, check=None):
     """Replace `path` with `text`, but only once the new content is known good.
 

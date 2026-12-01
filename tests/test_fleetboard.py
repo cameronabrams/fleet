@@ -86,6 +86,132 @@ class SourceFailureIsNeverAPass(unittest.TestCase):
             self.assertIsNone(self.b.context())
 
 
+class ColorIsNotOnlyATerminalQuestion(unittest.TestCase):
+    """Three sources decide, and `isatty` is the weakest of them.
+
+    This board is read through `less -R`, captured into files and pasted into
+    messages by people who never touch its configuration. Until 2026-12-01 the
+    only question asked was whether stdout was a terminal, so NO_COLOR -- which
+    the reader sets once, for every tool they own -- did nothing here, and
+    keeping the codes through a pipe was impossible. A tool that needs its own
+    setting for what the environment already says is a tool whose output gets
+    piped through `sed`.
+    """
+
+    def board(self, toml_extra="", **env):
+        """A freshly imported board, so module-level color is recomputed."""
+        self.cfg = FakeConfig(toml=BASE_TOML + toml_extra)
+        self._env = {}
+        for k, v in env.items():
+            self._env[k] = os.environ.get(k)
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        return load_tool("fleetboard")
+
+    def tearDown(self):
+        for k, v in getattr(self, "_env", {}).items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if hasattr(self, "cfg"):
+            self.cfg.close()
+
+    def test_a_pipe_is_still_plain_by_default(self):
+        b = self.board(NO_COLOR=None)
+        self.assertEqual(b.C["red"], "")
+
+    def test_no_color_is_honored(self):
+        """Set and non-empty, per no-color.org.
+
+        Asserted against a PRETEND TERMINAL, and the first draft of this test was
+        not: the suite's stdout is never a tty, so `auto` returns plain whether
+        this check exists or not. It passed, and went on passing in the breakroom
+        with the NO_COLOR branch deleted. A test whose subject is "something
+        other than isatty decided this" has to arrange for isatty to say yes, or
+        it is testing isatty.
+        """
+        b = self.board(NO_COLOR=None)
+        with mock.patch("sys.stdout.isatty", lambda: True):
+            self.assertTrue(b._colored(), "a terminal with nothing set is colored")
+            os.environ["NO_COLOR"] = "1"
+            self.assertFalse(b._colored())
+
+    def test_an_explicit_setting_outranks_the_environment(self):
+        """NO_COLOR is a default for someone who has not said otherwise here."""
+        b = self.board('\n[board]\ncolor = "always"\n', NO_COLOR="1")
+        self.assertNotEqual(b.C["red"], "")
+
+    def test_an_empty_no_color_is_not_set(self):
+        b = self.board('\n[board]\ncolor = "auto"\n', NO_COLOR="")
+        self.assertEqual(b.C["red"], "")   # a pipe, so plain either way
+        self.assertTrue(b.BOARD["color"] == "auto")
+
+    def test_always_keeps_the_codes_through_a_pipe(self):
+        b = self.board('\n[board]\ncolor = "always"\n', NO_COLOR=None)
+        self.assertEqual(b.C["red"], "\033[31m")
+        self.assertEqual(b.C["r"], "\033[0m")
+
+    def test_never_strips_them_on_a_terminal(self):
+        """The one case `isatty` alone could never express."""
+        b = self.board('\n[board]\ncolor = "never"\n', NO_COLOR=None)
+        with mock.patch("sys.stdout.isatty", lambda: True):
+            self.assertFalse(b._colored())
+
+
+class OneSetOfFactsFeedsEveryView(unittest.TestCase):
+    """`session_facts` exists so that two renderings cannot disagree.
+
+    What is `?` and what is blank is the board's whole doctrine, and it is
+    decided once, here, rather than per view -- a compact view that called the
+    sources again would be the same two-derivations-of-one-fact defect this
+    repository keeps finding, with the disagreement on screen.
+    """
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def facts(self, names, p=None, a=None, ctx=None, jobs_by=None,
+              jobs_known=True, tgt="2.0.0"):
+        return {f["name"]: f for f in
+                self.b.session_facts(names, p or {}, a or {}, ctx,
+                                     jobs_by or {}, jobs_known, tgt)}
+
+    def test_a_session_the_agent_listing_missed_is_unknown_not_absent(self):
+        f = self.facts(["alpha"], p={"alpha": {"win": "1", "winname": "w",
+                                               "current": False}})["alpha"]
+        self.assertEqual(f["state"], "?")
+        self.assertEqual(f["ctx"], "?")
+        # cwd is the exception and it is deliberate: `?` is this board's word for
+        # a source that failed, and `state` has already said so for this row.
+        self.assertEqual(f["cwd"], "")
+
+    def test_a_failed_cluster_query_is_none_and_not_an_empty_list(self):
+        """None and [] must stay apart all the way to the renderer. Collapsing
+        them is how a board shows green because a source died."""
+        self.assertIsNone(self.facts(["alpha"], jobs_known=False)["alpha"]["jobs"])
+        self.assertEqual(self.facts(["alpha"], jobs_known=True)["alpha"]["jobs"], [])
+
+    def test_the_work_phrase_separates_unknown_from_nothing_running(self):
+        unknown = self.facts(["alpha"], jobs_known=False)["alpha"]
+        quiet = self.facts(["alpha"], jobs_known=True)["alpha"]
+        self.assertIn("?", self.b.work_phrase(unknown))
+        self.assertEqual(self.b.work_phrase(quiet), "")
+
+    def test_it_carries_the_pid_for_later_lookups(self):
+        """The compact view ranks by last activity, and the only source for a
+        session's pid is the same `claude agents` call this already read."""
+        f = self.facts(["alpha"], a={"alpha": {"status": "idle", "pid": 4242,
+                                               "cwd": "/home/u/repo"}})["alpha"]
+        self.assertEqual(f["pid"], 4242)
+
+
 class CacheIsEvidenceNotTruth(unittest.TestCase):
     """The regression coord asked to see pinned first: a cache that is missing or
     unreadable renders `?` and never a pass."""
