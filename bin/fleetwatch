@@ -47,6 +47,7 @@ from fleet.nudgelog import (DANGLING_AFTER, INFORMED_LEGACY, informed_times,
 from fleet import version_flag
 from fleet.procs import alive
 from fleet import reach
+from fleet import mailstat
 from fleet.panes import is_agent_pane, ours_agent_pane
 from fleet.transcripts import session_name
 
@@ -194,7 +195,6 @@ RESFILE   = reach.reservations_path(fc.state_dir(CFG))
 
 # Delivery, not watching. Both are "is my work being seen?", so both belong here.
 NUDGELOG  = os.path.join(fc.state_dir(CFG), "nudges.log")
-MAILINDEX = os.path.join(fc.state_dir(CFG), "mail-delivered.json")
 NUDGE_DAYS = 7              # window for the delivery section; named in its output
 
 def work_kind(r):
@@ -508,18 +508,26 @@ def nudge_holes(only=None, days=NUDGE_DAYS):
            "bad_lines": 0,
            "unreadable": None, "days": days, "mail_stuck": 0, "mail_error": None,
            "log": NUDGELOG}
-    if os.path.exists(MAILINDEX):
-        # Mail that was quarantined, or written to a drop and never nudged, is a
-        # delivery hole this log cannot see -- it never became a nudge. Count it so
-        # an empty section below is not read as "everything got through"; the rows
-        # themselves belong to `fleetmail status`, which owns that index.
-        try:
-            with open(MAILINDEX) as f:
-                res["mail_stuck"] = sum(1 for v in json.load(f).values()
-                                        if v.get("outcome") == "quarantined"
-                                        or v.get("nudged") is False)
-        except (OSError, ValueError) as e:
-            res["mail_error"] = str(e)
+    # Mail that was quarantined, or written to a drop and never nudged, is a
+    # delivery hole this log cannot see -- it never became a nudge. Count it so
+    # an empty section below is not read as "everything got through"; the rows
+    # themselves belong to `fleetmail inbox`, which owns that index.
+    #
+    # Asked of `mailstat`, never reimplemented here. A second copy of this
+    # predicate lived in this function and drifted: it had no `acked` clause, so
+    # a message a session had acked stayed counted forever and this number could
+    # not reach zero. Measured 2026-12-01 against the live index -- here 1, the
+    # board 0, same file. A count that cannot reach zero is a count a reader
+    # learns to skip, which costs the real quarantine it exists to surface.
+    #
+    # `read_delivered` also keeps "no file" apart from "file I could not read":
+    # the first is the ordinary state of a fleet that has had no mail, and only
+    # the second belongs in `mail_error`.
+    recs, err = mailstat.read_delivered(fc.state_dir(CFG))
+    if err:
+        res["mail_error"] = err
+    else:
+        res["mail_stuck"] = len(mailstat.needs_human(recs))
     if not os.path.exists(NUDGELOG):
         return res
     try:
@@ -674,13 +682,13 @@ def print_delivery(h):
         print("\n   (%d cleared by hand -- someone recorded that the result arrived"
               " another way; see `informed` in %s)" % (h["resolved"], h["log"]))
     if h["mail_error"]:
-        print("\n!! cannot read %s (%s) -- undelivered mail is not counted below."
-              % (MAILINDEX, h["mail_error"]))
+        # mailstat's message already names the file and what was wrong with it.
+        print("\n!! %s -- undelivered mail is not counted below." % h["mail_error"])
     if h["mail_stuck"]:
         print("\n   %d piece(s) of mail need a human -- quarantined, or written to a drop"
               % h["mail_stuck"])
         print("   and never nudged. Those never became nudges, so they are not above:")
-        print("   run `fleetmail status`.")
+        print("   run `fleetmail inbox`.")
 
 def known_sessions():
     """Names this tool will accept as a filter. Derived, never a hand-kept list.

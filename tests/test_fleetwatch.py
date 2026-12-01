@@ -426,6 +426,106 @@ class InformedRowsLeaveTheHoleReport(Delivery):
         self.assertEqual(len(h["silent"] + h["pushed"]), 1)
 
 
+class TheMailCountIsAskedOfMailstatRatherThanRecomputed(Base):
+    """One predicate for "this mail needs a human", owned by `fleet/mailstat.py`.
+
+    This function kept its own copy of it, and the copy drifted: it tested
+    `nudged is False` without `mailstat`'s `and not v.get("acked")`, so a message
+    a session had already acknowledged stayed counted forever. Measured
+    2026-12-01 against the live index -- this tool said 1, the board said 0, the
+    same twenty-five records. The stale number is the smaller cost: a count that
+    cannot reach zero is one a reader learns to skip, and the quarantine it
+    exists to surface goes past with it.
+
+    Two derivations of one fact, which is the family this repository keeps
+    finding -- here in the predicate rather than in the data.
+    """
+    def index(self, recs):
+        with open(os.path.join(self.cfg.state, "mail-delivered.json"), "w") as f:
+            json.dump(recs, f)
+
+    def test_an_acked_message_is_not_counted_forever(self):
+        """The drift itself. The record is the live one, with its names removed:
+        a nudge correctly refused because the fetch ran inside the recipient
+        session, then acked by hand."""
+        self.index({"mail/a.md": {"outcome": "delivered", "nudged": False,
+                                  "detail": "NOT DELIVERED: running inside the"
+                                            " session itself",
+                                  "acked": True}})
+        self.assertEqual(self.w.nudge_holes()["mail_stuck"], 0)
+
+    def test_an_unacked_undelivered_message_still_counts(self):
+        """The other half, so the fix above cannot be "count nothing"."""
+        self.index({"mail/a.md": {"outcome": "delivered", "nudged": False}})
+        self.assertEqual(self.w.nudge_holes()["mail_stuck"], 1)
+
+    def test_the_count_comes_from_mailstat_and_is_not_recomputed_here(self):
+        """Structural, because a second implementation that happens to agree
+        today is exactly what this was before today."""
+        with mock.patch.object(self.w.mailstat, "needs_human",
+                               return_value=[1, 2, 3]) as m:
+            self.index({"mail/a.md": {"outcome": "delivered", "nudged": True}})
+            self.assertEqual(self.w.nudge_holes()["mail_stuck"], 3)
+        self.assertTrue(m.called, "nudge_holes answered without asking mailstat")
+
+    def test_a_missing_index_is_not_an_error(self):
+        """A fleet that has never received mail has no file, and that is ordinary."""
+        h = self.w.nudge_holes()
+        self.assertEqual((h["mail_stuck"], h["mail_error"]), (0, None))
+
+    def test_an_unreadable_index_is_reported_not_counted_as_zero(self):
+        path = os.path.join(self.cfg.state, "mail-delivered.json")
+        with open(path, "w") as f:
+            f.write("{not json")
+        h = self.w.nudge_holes()
+        self.assertEqual(h["mail_stuck"], 0)
+        self.assertIsNotNone(h["mail_error"], "a file it could not read read as no mail")
+
+    def test_the_error_line_names_the_file_once(self):
+        """`mailstat`'s message already carries the path; the printer adding its
+        own produced `cannot read X (cannot read X (...))`."""
+        path = os.path.join(self.cfg.state, "mail-delivered.json")
+        with open(path, "w") as f:
+            f.write("{not json")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.w.print_delivery(self.w.nudge_holes())
+        self.assertEqual(out.getvalue().count(path), 1, out.getvalue())
+
+
+class TheAdviceNamesACommandThatExists(Base):
+    """`run \`fleetmail status\`` was printed at the moment something needed a
+    human, and argparse rejected it: there is no `status` subcommand. Advice
+    given on a warning screen is the one place a wrong command costs most, so
+    the test runs the command rather than matching its spelling.
+    """
+    def advice(self):
+        holes = dict(NO_HOLES, mail_stuck=1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.w.print_delivery(holes)
+        return out.getvalue()
+
+    def test_the_named_subcommand_is_one_fleetmail_accepts(self):
+        import subprocess
+        from tests.support import APP
+        m = re.search(r"`fleetmail ([a-z]+)`", self.advice())
+        self.assertIsNotNone(m, "the mail line no longer points anywhere")
+        r = subprocess.run([sys.executable, os.path.join(APP, "bin", "fleetmail"),
+                            m.group(1), "-h"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0,
+                         "fleetwatch sends a reader to `fleetmail %s`: %s"
+                         % (m.group(1), r.stderr.strip()))
+
+    def test_the_comment_above_the_count_names_the_same_command(self):
+        """Both said `status`; fixing only the printed one leaves the name alive
+        in the file for the next reader to copy."""
+        with open(os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "bin", "fleetwatch")) as f:
+            self.assertNotIn("fleetmail status", f.read())
+
+
 class Clients(Base):
     """Who is attached to the tmux server -- the question the fleet's owner asked on
     2026-09-23: someone who logs in as him and runs `tmux a -d` has every pane.

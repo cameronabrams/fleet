@@ -30,6 +30,28 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fleetwatch`'s count of mail that needs a human could not reach zero.** The
+  function kept its own copy of the predicate that `fleet/mailstat.py` owns, and
+  the copy had drifted: it tested `nudged is False` without the `and not
+  acked` clause, so a message a session had already acknowledged stayed counted
+  forever. Measured against a live index of twenty-five records: `fleetwatch`
+  said 1, the board said 0, the same file. The stale number is the smaller cost
+  — a count that cannot reach zero is one a reader learns to skip, and the real
+  quarantine it exists to surface goes past with it. The count is now
+  `mailstat.needs_human`, which is what `fleetmail` and `fleetboard` already ask.
+  Two derivations of one fact, in the predicate rather than in the data.
+- **`fleetwatch` sent a reader to `fleetmail status`, which argparse rejects.**
+  The line printed at the moment something needed a human named a subcommand
+  that does not exist; the command it means is `fleetmail inbox`. The comment
+  four lines above the count said it too. Its test runs the named subcommand
+  rather than matching its spelling.
+- `fleetwatch` now distinguishes a mail index that is **absent** from one it
+  **could not read**, instead of collapsing both into an error string: the first
+  is the ordinary state of a fleet that has had no mail. The error line no
+  longer prints the file's path twice.
+
 ## [0.11.1] - 2026-11-23
 
 ### Changed

@@ -265,8 +265,14 @@ Undelivered mail is covered by the same rows: :doc:`fleetmail` delivers through
 ``fleetnudge``, and the sender travels with the failure as well as the success.
 Mail that never *became* a nudge — quarantined, or written to a drop and never
 handed over — cannot appear in that log, so it is **counted** here with a pointer to
-``fleetmail status``, which owns those rows. An empty section must not be readable
+``fleetmail inbox``, which owns those rows. An empty section must not be readable
 as "everything got through".
+
+The count is asked of ``fleet/mailstat.py``, which owns the question of what needs a
+human; this tool does not decide it. It used to, and the copy drifted — it had no
+clause for an **acked** message, so a message a session had answered stayed counted
+forever. A count that cannot reach zero is one a reader learns to skip, and the
+quarantine it exists to surface goes past with it.
 
 A hole is listed even when a later nudge to the same session and job did land: that
 later line is named beside it, to be checked, because a different message about the
