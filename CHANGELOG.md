@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-01
+
 ### Changed
 
 - **The compact roster reflows into columns instead of truncating to one.**
