@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-03
+
 ### Added
 
 - **A machine with more than one backup repo gets one board line per repo.**
