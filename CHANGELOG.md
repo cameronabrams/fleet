@@ -30,6 +30,34 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Added
+
+- **A machine with more than one backup repo gets one board line per repo.**
+  `[backup]` may now be written as an array of `[[backup]]` tables, one per
+  repo, and `fleetboard` draws a line for each in configuration order. Repos
+  fail independently — a network share is unreachable on a night the local disk
+  is fine, and the disk fills on a night the share is fine — so each line
+  carries its own color. A single collapsed verdict would have been right that
+  something was wrong and useless about *which* repo stopped, which is the whole
+  question on the morning the line is read slowly. Asked for by a peer session
+  after a second nightly run started writing its status beside the first.
+
+### Changed
+
+- **`[backup]` and `[[backup]]` are one key with two spellings.** A single table
+  normalizes to a list of one, so an entry that was already correct does not
+  have to be rewritten to stay correct. TOML forbids mixing the forms in one
+  file, so the parser settles the ambiguity before the reader sees it.
+- **`fleet.config.backup()` returns a list**, empty when nothing is configured,
+  where it returned one dict or `None`. Only `fleetboard` called it.
+- **Two configurations that used to be accepted are now refused**, which is why
+  this is a minor and not a patch. Duplicate labels: two lines both reading
+  `borg:` with different ages is the ambiguity this line exists to remove, and
+  it bites on the morning exactly one is red. And an entry with something in it
+  and no `last_archive`, which used to read as "no backup configured" — half-
+  written is not absent, and a configured source that cannot be read must never
+  render as a machine with nothing to say.
+
 ## [0.14.0] - 2026-12-01
 
 ### Changed

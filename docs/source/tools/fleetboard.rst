@@ -528,6 +528,18 @@ is. The line is printed whether the news is good or not:
          run: skipped -- another borg holds the lock
    borg: UNKNOWN -- ~/.local/state/borg/last-archive.json does not exist
 
+A machine configured with several repos gets one line each, in configuration
+order, each with its own color:
+
+.. code-block:: text
+
+   borg: host-2026-12-03T02:30:00, 2,769,049 files, 0.6 GB - 12h ago
+   borg-share: NO ARCHIVE FOR 40h -- the last one is host-2026-12-01T15:06:41
+
+One repo going stale never colors another. They fail independently, and a board
+that reported the worse of the two would call the backups broken on a night the
+local repo did exactly what it was asked to.
+
 **A stanza that appears only on a bad morning cannot be told apart from one that
 is not running** — the defect the kernel line already had, found by a reader going
 to look for a warning the day after it landed. So a good night prints too, dim.

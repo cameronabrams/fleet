@@ -414,7 +414,19 @@ def updates(cfg):
 
 def backup(cfg):
     """`[backup]` -- files some other program writes about this machine's backups,
-    or None when nothing is configured.
+    as a list of entries in configuration order, empty when none is configured.
+
+    TWO SPELLINGS, one key. `[backup]` is a single entry and `[[backup]]` is an
+    array of them; tomllib hands back a dict for the first and a list for the
+    second, and both normalize to a list here so nothing downstream has to know
+    which was written. TOML forbids mixing the two in one file, so there is no
+    ambiguous case to resolve -- the parser raises before this is reached. A
+    machine that gains a second repo should not have to rewrite the entry that
+    was already working.
+
+    Labels must differ. Two lines both reading `borg:` with different ages is
+    the ambiguity this board exists to remove, and the morning it matters is
+    the morning exactly one of them is red.
 
     Same shape and the same reason as `updates`: the paths name a host's own
     arrangement, so they live in configuration and not in this repository. Absent
@@ -433,15 +445,33 @@ def backup(cfg):
     `stale_after_h` bounds the age. The default allows a nightly producer one
     missed night plus a couple of hours of drift, and no more.
     """
-    b = cfg.get("backup", {})
-    path = b.get("last_archive")
-    if not path:
-        return None
-    run = b.get("last_run")
-    return {"label": str(b.get("label") or "backup"),
-            "last_archive": os.path.expanduser(path),
-            "last_run": os.path.expanduser(run) if run else None,
-            "stale_after_h": float(b.get("stale_after_h", 26))}
+    raw = cfg.get("backup", {})
+    rows = raw if isinstance(raw, list) else [raw]
+    out = []
+    for b in rows:
+        if not isinstance(b, dict):
+            raise ConfigError("[[backup]] entries must be tables, got %r" % (b,))
+        # An EMPTY table is the absent case and stays silent. A table with
+        # something in it and no `last_archive` is half-written, and a
+        # configured source that cannot be read must never render as a machine
+        # with nothing to say.
+        if not b:
+            continue
+        path = b.get("last_archive")
+        if not path:
+            raise ConfigError("[backup] entry %r has no last_archive"
+                              % (b.get("label") or "(unlabeled)",))
+        run = b.get("last_run")
+        out.append({"label": str(b.get("label") or "backup"),
+                    "last_archive": os.path.expanduser(path),
+                    "last_run": os.path.expanduser(run) if run else None,
+                    "stale_after_h": float(b.get("stale_after_h", 26))})
+    seen = [e["label"] for e in out]
+    dup = sorted({x for x in seen if seen.count(x) > 1})
+    if dup:
+        raise ConfigError("[[backup]] duplicate label(s): %s -- each line needs "
+                          "its own name" % ", ".join(dup))
+    return out
 
 
 def notify(cfg):

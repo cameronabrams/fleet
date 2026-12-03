@@ -90,6 +90,37 @@ Files some other program writes about this machine's backups::
    last_run      = "~/.local/state/borg/last-run.json"   # optional, detail only
    stale_after_h = 26    # a nightly producer may run late, but not miss a night
 
+A machine that backs up to more than one repo writes one array entry per repo,
+and gets one board line per entry::
+
+   [[backup]]
+   label         = "borg"
+   last_archive  = "~/.local/state/borg/last-archive.json"
+   last_run      = "~/.local/state/borg/last-run.json"
+   stale_after_h = 26
+
+   [[backup]]
+   label         = "borg-share"
+   last_archive  = "~/.local/state/borg/share-last-archive.json"
+   last_run      = "~/.local/state/borg/share-last-run.json"
+   stale_after_h = 26
+
+``[backup]`` and ``[[backup]]`` are **one key with two spellings**, and an entry
+that was already correct never has to be rewritten to stay correct. TOML forbids
+mixing the two forms in one file, so there is no ambiguous case to resolve.
+
+Repos fail independently — a network share is unreachable on a night the local
+disk is fine, and the local disk fills on a night the share is fine — so each
+gets its own line and its own color. A single collapsed verdict would be right
+that something was wrong and useless about **which** repo stopped, which is the
+whole question on the morning this line is read slowly.
+
+**Labels must differ.** Two lines both reading ``borg:`` with different ages is
+the ambiguity this line exists to remove, and it bites on the morning exactly one
+of them is red. An entry with something in it and no ``last_archive`` is refused
+for the neighboring reason: half-written is not absent, and a configured source
+that cannot be read must never render as a machine with nothing to say.
+
 Same contract as ``[updates]``: :doc:`tools/fleetboard` reads these and declares
 nothing, and absent configuration means the board says nothing about backups.
 

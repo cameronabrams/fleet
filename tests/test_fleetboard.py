@@ -1678,7 +1678,7 @@ stale_after_h = 26
         self.archive(hours_ago=2)
         self.write(self.run, {"outcome": "archive_created", "backup_rc": "1",
                               "prune_rc": "0", "compact_rc": "0"})
-        state, data, cfg = self.b.backup()
+        (state, data, cfg), = self.b.backup()
         self.assertEqual(state, "ok")
         line = self.b.backup_line(state, data, cfg)
         self.assertNotIn("<RED>", line, "red on a successful night")
@@ -1688,7 +1688,7 @@ stale_after_h = 26
         exited cleanly writes a benign outcome while no archive was made."""
         self.archive(hours_ago=40)
         self.write(self.run, {"outcome": "skipped", "reason": "another borg holds the lock"})
-        state, data, cfg = self.b.backup()
+        (state, data, cfg), = self.b.backup()
         self.assertEqual(state, "stale")
         line = self.b.backup_line(state, data, cfg)
         self.assertIn("NO ARCHIVE FOR", line)
@@ -1699,7 +1699,7 @@ stale_after_h = 26
         beside an all-zero rc must still be red."""
         self.archive(hours_ago=40)
         self.write(self.run, {"outcome": "archive_created", "backup_rc": "0"})
-        self.assertEqual(self.b.backup()[0], "stale")
+        self.assertEqual(self.b.backup()[0][0], "stale")
 
     # -- the line -------------------------------------------------------------
 
@@ -1707,13 +1707,13 @@ stale_after_h = 26
         """A stanza that appears only on a bad morning cannot be told apart from
         one that is not running -- the defect the kernel line already had."""
         self.archive(hours_ago=2)
-        line = self.b.backup_line(*self.b.backup())
+        line = self.b.backup_line(*self.b.backup()[0])
         self.assertIn("borg:", line)
         self.assertIn("3,003,147 files", line)
         self.assertIn("14.4 GB", line)
 
     def test_an_unknown_source_says_so_rather_than_nothing(self):
-        line = self.b.backup_line(*self.b.backup())
+        line = self.b.backup_line(*self.b.backup()[0])
         self.assertIn("UNKNOWN", line)
         self.assertIn("<RED>", line, "red")
 
@@ -1723,7 +1723,7 @@ stale_after_h = 26
         self.archive(hours_ago=40)
         with open(self.run, "w") as f:
             f.write("{not json")
-        line = self.b.backup_line(*self.b.backup())
+        line = self.b.backup_line(*self.b.backup()[0])
         self.assertIn("NO ARCHIVE FOR", line)
 
     def test_no_last_run_configured_is_not_an_error(self):
@@ -1736,7 +1736,7 @@ stale_after_h = 26
         b = load_tool("fleetboard")
         b.C = dict(self.b.C)
         self.archive(hours_ago=40)
-        line = b.backup_line(*b.backup())
+        line = b.backup_line(*b.backup()[0])
         self.assertIn("NO ARCHIVE FOR", line)
 
 
@@ -1753,12 +1753,149 @@ class ABackupNobodyConfiguredIsSilence(unittest.TestCase):
         self.addCleanup(self.cfg.close)
 
     def test_nothing_configured_draws_no_line(self):
-        self.assertEqual(self.b.backup(), (None, None, None))
-        self.assertIsNone(self.b.backup_line(*self.b.backup()))
+        self.assertEqual(self.b.backup(), [])
+        self.assertEqual([self.b.backup_line(*r) for r in self.b.backup()], [])
 
     def test_the_config_reader_says_none(self):
         from fleet import config as fc
-        self.assertIsNone(fc.backup(fc.load()))
+        self.assertEqual(fc.backup(fc.load()), [])
+
+
+class TwoReposFailIndependently(unittest.TestCase):
+    """A second backup repo is a second line, not a second opinion.
+
+    This machine gained an off-machine copy on a network share on 2026-12-03,
+    running nightly beside the local repo and writing the same two files under a
+    `share-` prefix. The two can fail apart: the share is reached over a network
+    the local disk does not need, and the local disk fills on a night the share
+    is fine.
+
+    So the rule is one line each. A single collapsed verdict would be right about
+    "something is wrong" and useless about WHICH repo stopped -- and which repo
+    stopped is the entire question on the morning anybody reads this line slowly.
+    """
+    TOML = BASE_TOML + '''
+[[backup]]
+label = "borg"
+last_archive = "{state}/borg/last-archive.json"
+last_run = "{state}/borg/last-run.json"
+stale_after_h = 26
+
+[[backup]]
+label = "borg-share"
+last_archive = "{state}/borg/share-last-archive.json"
+last_run = "{state}/borg/share-last-run.json"
+stale_after_h = 26
+'''
+
+    def setUp(self):
+        self.cfg = FakeConfig(toml=self.TOML)
+        self.dir = os.path.join(self.cfg.state, "borg")
+        os.makedirs(self.dir, exist_ok=True)
+        self.b = load_tool("fleetboard")
+        self.b.C = dict.fromkeys(self.b.C, "")
+        self.b.C.update({"red": "<RED>", "dim": "<DIM>", "r": "<->"})
+        self.addCleanup(self.cfg.close)
+
+    def archive(self, name, hours_ago):
+        when = datetime.datetime.now().astimezone() - datetime.timedelta(hours=hours_ago)
+        with open(os.path.join(self.dir, name), "w") as f:
+            json.dump({"time": when.isoformat(), "archive": "host-2026-12-03T02:30:00",
+                       "nfiles": 2769049, "deduplicated_bytes": 634309916}, f)
+
+    def lines(self):
+        return [ln for ln in (self.b.backup_line(*r) for r in self.b.backup()) if ln]
+
+    def test_each_configured_repo_gets_its_own_row(self):
+        self.archive("last-archive.json", 2)
+        self.archive("share-last-archive.json", 2)
+        self.assertEqual([r[2]["label"] for r in self.b.backup()],
+                         ["borg", "borg-share"], "configuration order")
+
+    def test_one_stale_repo_does_not_drag_the_other_red(self):
+        """The guard that matters. A board reporting the worse of the two would
+        say the backups are broken on a night when the local repo did exactly
+        what it was asked to."""
+        self.archive("last-archive.json", 2)
+        self.archive("share-last-archive.json", 40)
+        lines = self.lines()
+        self.assertEqual(len(lines), 2)
+        good = [l for l in lines if "<RED>" not in l]
+        bad = [l for l in lines if "<RED>" in l]
+        self.assertEqual(len(good), 1)
+        self.assertEqual(len(bad), 1)
+        self.assertIn("borg:", good[0])
+        self.assertIn("borg-share: NO ARCHIVE FOR", bad[0])
+
+    def test_a_healthy_repo_still_prints_beside_a_broken_one(self):
+        """Same reason the single line prints when it is fine: a row that shows
+        up only on a bad morning cannot be told from a row that stopped."""
+        self.archive("last-archive.json", 40)
+        self.archive("share-last-archive.json", 2)
+        lines = self.lines()
+        self.assertIn("borg: NO ARCHIVE FOR", lines[0])
+        self.assertIn("borg-share:", lines[1])
+        self.assertNotIn("<RED>", lines[1])
+
+    def test_a_repo_whose_file_is_missing_is_unknown_not_absent(self):
+        """One source failing must not take the other line with it, and must not
+        read as a machine that configured nothing."""
+        self.archive("last-archive.json", 2)
+        lines = self.lines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("borg-share: UNKNOWN", lines[1])
+
+
+    def test_both_rows_reach_the_drawn_board(self):
+        """Through `draw`, because the rows being right is not the same as them
+        being WIRED: the call site renders ONE line per row and used to render
+        exactly one, so a loop that kept the last would still pass every
+        assertion above."""
+        self.archive("last-archive.json", 2)
+        self.archive("share-last-archive.json", 40)
+        agents = {"alpha": {"status": "idle", "pid": 11, "cwd": "alpha",
+                            "sessionId": "u-a"}}
+        panes = {"alpha": {"win": "1", "winname": "w", "pane": "%1",
+                           "quiet": False, "current": False}}
+        with mock.patch.object(self.b, "panes", lambda: panes), \
+             mock.patch.object(self.b, "agents", lambda: agents), \
+             mock.patch.object(self.b, "load_cache", lambda: None), \
+             mock.patch.object(self.b, "last_activity", lambda cwd, sid: 10.0), \
+             mock.patch.object(self.b, "terminal", lambda: (120, 40, True)), \
+             mock.patch.object(self.b.versions, "installed", lambda *a, **k: "2.0.0"), \
+             mock.patch.object(self.b.versions, "target",
+                               lambda *a, **k: ("2.0.0", "/v/2.0.0")), \
+             mock.patch.object(self.b.versions, "of_pid", lambda pid: "2.0.0"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.b.draw(view="full")
+            out = buf.getvalue()
+        self.assertIn("borg:", out)
+        self.assertIn("borg-share: NO ARCHIVE FOR", out)
+
+
+class OneBackupTableKeepsWorking(unittest.TestCase):
+    """`[backup]` and `[[backup]]` are one key with two spellings.
+
+    The array arrived when a second repo did, and an entry that had been correct
+    since October must not have to be rewritten to stay correct. TOML forbids
+    mixing the two forms in one file, so the parser settles any ambiguity before
+    this reader sees it.
+    """
+    TOML = BASE_TOML + '''
+[backup]
+label = "borg"
+last_archive = "{state}/borg/last-archive.json"
+'''
+
+    def test_a_single_table_reads_as_a_list_of_one(self):
+        cfg = FakeConfig(toml=self.TOML)
+        self.addCleanup(cfg.close)
+        from fleet import config as fc
+        rows = fc.backup(fc.load())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["label"], "borg")
+        self.assertEqual(rows[0]["stale_after_h"], 26.0)
 
 
 class AForeignStringIsNotTrustedToBeOneLine(unittest.TestCase):

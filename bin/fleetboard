@@ -571,21 +571,31 @@ def read_backup(path, stale_after_h, now=None):
 
 
 def backup():
-    """(state, data, cfg) for this machine's backups, or (None, None, None) when
-    no source is configured.
+    """One (state, data, cfg) triple per configured backup, in configuration
+    order; an empty list when no source is configured.
 
     Re-read on every call, like `updates` and `parked`: a `--watch` board outlives
     the nightly run that rewrites the file underneath it, and the whole point is
     to notice the morning it did not.
+
+    ONE LINE EACH, because a machine can back up to more than one repo -- a local
+    one and an off-machine copy -- and those fail independently. Collapsing them
+    would put a single verdict on two facts, and could not say WHICH repo stopped
+    on the only morning anybody reads this line closely.
+
+    A configuration that cannot be read is one unreadable row rather than none,
+    for the reason the rest of this board exists: a source that failed must not
+    be served as a machine with nothing to report.
     """
     try:
-        cfg = fc.backup(fc.load())
+        cfgs = fc.backup(fc.load())
     except Exception as e:
-        return "unreadable", {"error": "could not read [backup] (%s)" % e}, None
-    if not cfg:
-        return None, None, None
-    state, data = read_backup(cfg["last_archive"], cfg["stale_after_h"])
-    return state, data, cfg
+        return [("unreadable", {"error": "could not read [backup] (%s)" % e}, None)]
+    rows = []
+    for cfg in cfgs:
+        state, data = read_backup(cfg["last_archive"], cfg["stale_after_h"])
+        rows.append((state, data, cfg))
+    return rows
 
 
 def last_run_detail(path):
@@ -1497,7 +1507,7 @@ def draw(refresh=False, auto=False, show_parked=False, view=None):
         cache, refresh = refresh_cache(), True
     u_state, u_data = updates()
     u_data = u_data or {}
-    b_state, b_data, b_cfg = backup()
+    b_rows = backup()
     inst = versions.installed()
     # What the fleet SHOULD be on: the newest release that has soaked, which is
     # behind `installed` by design, every day. Staleness is measured against this
@@ -1661,9 +1671,10 @@ def draw(refresh=False, auto=False, show_parked=False, view=None):
     # acted on from here; an undelivered result is a session waiting right now.
     # It is above the roster for the reason the rest of this block is: what can
     # scroll off a short pane should be the thing that does not change.
-    line = backup_line(b_state, b_data, b_cfg)
-    if line:
-        status.append(line)
+    for row in b_rows:
+        line = backup_line(*row)
+        if line:
+            status.append(line)
     status += cache_lines(cache, refresh, auto)
     if foreign:
         status.append(f"  {C['dim']}not this fleet ({len(foreign)}): "

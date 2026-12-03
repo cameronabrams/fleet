@@ -114,6 +114,49 @@ class Board(unittest.TestCase):
                 self.board(body)
 
 
+class Backup(unittest.TestCase):
+    """One key, two spellings, and a list either way."""
+
+    def backup(self, body):
+        return fc.backup(tomllib.loads(body))
+
+    ONE = '[backup]\nlabel = "borg"\nlast_archive = "/s/a.json"\n'
+    TWO = ONE.replace("[backup]", "[[backup]]") + (
+        '\n[[backup]]\nlabel = "borg-share"\nlast_archive = "/s/b.json"\n')
+
+    def test_absent_is_an_empty_list_not_an_error(self):
+        """Silence by choice. A fleet that does not track backups is not a fleet
+        whose backups are unknown."""
+        self.assertEqual(self.backup(""), [])
+
+    def test_a_single_table_normalizes_to_one_entry(self):
+        rows = self.backup(self.ONE)
+        self.assertEqual([r["label"] for r in rows], ["borg"])
+
+    def test_an_array_keeps_configuration_order(self):
+        rows = self.backup(self.TWO)
+        self.assertEqual([r["label"] for r in rows], ["borg", "borg-share"])
+
+    def test_duplicate_labels_are_refused(self):
+        """Two rows reading `borg:` with different ages is the ambiguity this
+        line exists to remove, and it bites on the morning one is red."""
+        body = self.TWO.replace('"borg-share"', '"borg"')
+        with self.assertRaises(fc.ConfigError) as e:
+            self.backup(body)
+        self.assertIn("borg", str(e.exception))
+
+    def test_an_entry_with_no_archive_path_is_refused(self):
+        """Half-written is not absent. A configured source that cannot be read
+        must never render as a machine with nothing to say."""
+        with self.assertRaises(fc.ConfigError):
+            self.backup('[[backup]]\nlabel = "borg"\nstale_after_h = 26\n')
+
+    def test_defaults_fill_in(self):
+        r = self.backup(self.ONE)[0]
+        self.assertEqual(r["stale_after_h"], 26.0)
+        self.assertIsNone(r["last_run"])
+
+
 class Notify(unittest.TestCase):
     def test_unconfigured_and_defaults(self):
         self.assertEqual(fc.notify({}), {})
