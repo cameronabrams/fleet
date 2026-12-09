@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-09
+
 ### Added
 
 - **`fleetboard` reports its own age.** `--watch` re-reads `fleet.toml` every
