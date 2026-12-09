@@ -30,6 +30,36 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Added
+
+- **`fleetboard` reports its own age.** `--watch` re-reads `fleet.toml` every
+  draw and never re-reads its own code, so a configuration form needing newer
+  code than the running process holds raises inside a reader and is rendered as
+  a problem with the data. A board started before `[[backup]]` was understood
+  drew `could not read [backup] ('list' object has no attribute 'get')`, which
+  reads as a fault in the producer; two sessions searched the backup data, which
+  was correct throughout. A board older than the tree it was loaded from now
+  says so above everything else and claims the errors beneath it. The check is
+  the version in the process against the version in the tree — not file mtimes,
+  which move on every edit and would mark the board permanently stale while
+  anyone worked on the repository. A version it cannot read is said, dim, rather
+  than skipped: a board that could not check its own age must not look like one
+  that checked and was current.
+
+### Documentation
+
+- **Which pid `fleetregister --local` wants: the one whose lifetime is the
+  work's.** A driver that runs a fresh process per stage outlives every process
+  it spawns, so registering a stage registers a few minutes of a job with hours
+  left — the watch then reports work whose process has exited while the work
+  runs on, and nothing downstream can tell that from a finished job. It is the
+  `$!`-after-`setsid` trap reached by another route. Written into the usage
+  output, the tool's own comments, `examples/conventions.example.md` §5 and the
+  tool page, along with the division that works: the session that owns the work
+  picks the pid, because only it knows whether what it started spawns stages.
+  Reported by a peer session after a coordinator handed over a pid read from
+  `ps` that had already exited.
+
 ## [0.15.0] - 2026-12-03
 
 ### Added

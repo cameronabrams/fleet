@@ -87,6 +87,28 @@ process was tested against ``squeue``, found absent (as it must be), and reporte
 as a monitor whose job had died — while the process was running normally. See
 :doc:`fleetwatch` for what each kind is reported as.
 
+Which pid
+^^^^^^^^^
+
+**The process whose lifetime is the work's lifetime.** A driver that runs a fresh
+process per stage — a build tool launching one solver per task, a sweep looping
+over runs — outlives every process it spawns. Registering one of those registers
+a few minutes of a job with hours to go: the watch reports local work whose
+process has exited while the work runs on, and the owner reads that as finished.
+
+Nothing downstream can catch it. An exited pid looks identical whether the work
+ended or only one stage of it did, and there is no scheduler to ask about local
+work — which is the reason this flag exists at all.
+
+This is the ``$!``-after-``setsid`` trap reached by another route: a status that
+returns early because it was given a pid with a shorter life than the work. Same
+cure — name the process that is still there at the end.
+
+**The session that owns the work picks the pid.** Only it knows whether what it
+started spawns stages. A coordinator that reads ``ps`` and hands over a pid it has
+not reasoned about is quoting one frame of a process table that moves; asking for
+a registration and letting the owner choose is the division that works.
+
 **A field rather than a naming convention.** A job called ``crawl`` is not
 evidence of anything, and this registry's whole premise is that a watcher
 *declares* itself instead of being inferred from text. For the same reason a

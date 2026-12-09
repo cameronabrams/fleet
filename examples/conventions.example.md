@@ -64,6 +64,18 @@ Coverage is derived from live registrations, so a watcher that
 died is reported dead rather than remembered alive. A restart kills every monitor
 while the resumed transcript still shows it being created.
 
+Local work registers with `--local`, and the pid must be **the process whose
+lifetime is the work's lifetime**. A driver that runs a fresh process per stage
+outlives every one of them, so registering a stage registers a few minutes of a
+job with hours left: the registration reports work whose process has exited while
+the work runs on, and nothing downstream can tell that case from a finished job.
+Register the driver.
+
+**The session that owns the work picks the pid.** Only it knows whether what it
+started spawns stages. Ask for a registration; do not read `ps` and hand over a
+pid you have not reasoned about, because a process table is one frame of
+something that moves.
+
 ## 6. Identity
 
 Take the roster from `ListAgents`, never from memory or a manifest. Before telling

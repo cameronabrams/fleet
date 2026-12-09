@@ -678,6 +678,46 @@ A custom kernel set with ``kernel=`` in ``.wslconfig`` is **not supported**.
 Finding that file means asking Windows for the user's profile. On such a machine
 the board reads pending for as long as the custom kernel runs: wrong, but loudly.
 
+The board reports its own age
+-----------------------------
+
+``--watch`` re-reads ``fleet.toml`` on every draw, deliberately, so an edit is
+noticed without a restart. It does **not** re-read its own code: the module
+objects are the ones imported at launch. A configuration form that needs newer
+code than the running process holds therefore raises inside a reader, and the
+board reports it the way it reports anything a source could not give — as a
+problem with the data.
+
+That happened on 2026-12-08. A board started before ``[[backup]]`` was understood
+drew::
+
+   backup: UNKNOWN -- could not read [backup] ('list' object has no attribute 'get')
+
+which reads as a fault in the producer. Two sessions went looking at the backup
+data, which was correct throughout. Nothing on the screen said the board was the
+stale thing in the room.
+
+So a board older than the tree it was loaded from says so first, above everything
+else, and claims the errors beneath it:
+
+.. code-block:: text
+
+   board: running 0.15.0, 0.16.0 on disk -- restart this pane; errors below may
+          be its age, not the data
+
+The check is **the version in this process against the version in the tree it was
+loaded from** — not file mtimes, which move on every edit and would mark the board
+permanently stale while anyone worked on the repository. It is the same question
+the version column already asks of every session, asked of the board itself.
+
+A version it cannot read is said rather than skipped, dim: a board that could not
+check its own age must not look like one that checked and was current. That case
+is reachable — a deploy worktree moves under a running board.
+
+Restarting the pane is ``tmux respawn-pane -k``, not Ctrl-C: a board pane's
+``pane_pid`` is the python process with no shell under it, so an interrupt closes
+the pane.
+
 What scrolls off is what does not change
 ----------------------------------------
 

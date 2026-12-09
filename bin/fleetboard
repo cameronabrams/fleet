@@ -48,6 +48,7 @@ from fleet import config as fc
 from fleet import kernels
 from fleet import mailstat
 from fleet import pending
+from fleet import __version__ as RUNNING_VERSION
 from fleet import version_flag
 from fleet import versions
 from fleet import snapshot
@@ -291,6 +292,60 @@ def _sessions(rows, key="session"):
     names. Sorted and de-duplicated: three stale rows for one session are one
     session's problem, and listing it three times reads as three."""
     return ", ".join(sorted({str(r.get(key)) for r in rows if r.get(key)}))
+
+
+def version_on_disk():
+    """The version written in the tree this board was LOADED FROM, read fresh,
+    or None with a reason when it cannot be read.
+
+    Deliberately not `fleet.__version__`: that is what this process imported at
+    launch, which is the very thing in question.
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(fc.__file__)),
+                        "fleet", "__init__.py")
+    try:
+        with open(path) as fh:
+            for line in fh:
+                if line.startswith("__version__"):
+                    return line.split("=", 1)[1].strip().strip("\"'"), None
+    except OSError as e:
+        return None, str(e)
+    return None, "no __version__ line in %s" % path
+
+
+def stale_board_line():
+    """One line when this process is older than the tree it was loaded from.
+
+    `--watch` re-reads `fleet.toml` on every draw, deliberately, so an edit is
+    noticed without a restart. It does NOT re-read its own code: the module
+    objects are the ones imported at launch. So a configuration form that needs
+    newer code than this process holds raises inside a reader, and the board
+    reports it the way it reports anything a source could not give -- as a
+    problem with the data.
+
+    That happened on 2026-12-08. A board started before `[[backup]]` was
+    understood drew `could not read [backup] ('list' object has no attribute
+    'get')`, which reads as a coding error in the producer. Two sessions went
+    looking at the backup data, which was correct the whole time. Nothing on the
+    screen said the board was the old thing in the room.
+
+    This board already reports a stale binary for every session it lists. It owes
+    the same of itself, and the line claims the errors below it so a reader does
+    not have to think of code age unprompted.
+
+    A version it cannot read is said, not skipped: a board that could not check
+    its own age must not look like one that checked and was current.
+    """
+    disk, why = version_on_disk()
+    if disk is None:
+        head = "  board: cannot read its own version from disk -- "
+        return (f"  {C['dim']}board: cannot read its own version from disk -- "
+                f"{oneline(why, head) or 'no reason given'}; it may be running "
+                f"code older than the tree{C['r']}")
+    if disk == RUNNING_VERSION:
+        return None
+    return (f"  {C['yel']}board: running {RUNNING_VERSION}, {disk} on disk -- "
+            f"restart this pane; errors below may be its age, not the data{C['r']}")
 
 
 def jobs_and_notes():
@@ -1650,6 +1705,11 @@ def draw(refresh=False, auto=False, show_parked=False, view=None):
     # earlier: there a true alarm is read past, here it never reaches the reader.
     pk = parked()
     status = []
+    # FIRST, because it changes how everything below it should be read. A reader
+    # who does not know the board is old spends the search on the data.
+    line = stale_board_line()
+    if line:
+        status.append(line)
     if pk is None:
         status.append(f"  {C['red']}parked sessions could not be read from the "
                       f"configuration{C['r']}")

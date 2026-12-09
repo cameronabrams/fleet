@@ -45,6 +45,9 @@ usage() {
   echo "fleetregister: $1" >&2
   echo "  usage: fleetregister [--local] <session> <jobid> <pid> [note]" >&2
   echo "         fleetregister --clear <session> <jobid>" >&2
+  echo "  <pid> must be the process whose lifetime IS the work's. A driver that" >&2
+  echo "  spawns one process per stage outlives every one of them: register the" >&2
+  echo "  driver, or the watch ends at the first stage boundary." >&2
   exit 2
 }
 
@@ -118,6 +121,27 @@ fi
 # a monitor whose job had died. Field rather than a naming convention: a job named
 # `crawl` is not evidence of anything, and this registry's whole premise is that
 # a watcher declares itself instead of being inferred from text.
+#
+# WHICH PID. The one whose lifetime IS the work's lifetime. A driver that runs a
+# fresh process per stage -- a build tool launching one solver per task, a sweep
+# looping over runs -- outlives every process it spawns, and registering one of
+# those registers a few minutes of a job that has hours to go. The registration
+# then reports "local work whose process has exited" while the work runs on, and
+# the owner reads that as finished.
+#
+# Nothing downstream can catch it. An exited pid looks identical whether the work
+# ended or only one stage of it did, and there is no scheduler to ask about local
+# work -- which is the whole reason this flag exists.
+#
+# Same trap as `$!` after `setsid`: a status that returns early because it was
+# given a pid with a shorter life than the work. Reached by a different route and
+# with the same cure -- name the process that is still there at the end.
+#
+# So the session that OWNS the work picks the pid. Only it knows whether what it
+# started spawns stages. A coordinator that reads `ps` and hands over a pid it has
+# not reasoned about is reading one frame of a process table that moves: asking
+# for a registration and letting the owner choose is the division that works.
+# Observed 2026-12-09, a coordinator having read a stage that had already exited.
 WORK=
 if [ "${1:-}" = "--local" ]; then WORK=local; shift; fi
 # After the flag is consumed, so --local does not shift what counts as too few.

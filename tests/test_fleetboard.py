@@ -1761,6 +1761,102 @@ class ABackupNobodyConfiguredIsSilence(unittest.TestCase):
         self.assertEqual(fc.backup(fc.load()), [])
 
 
+
+class ABoardMustKnowItIsTheOldThingInTheRoom(unittest.TestCase):
+    """`--watch` re-reads the configuration every draw and never re-reads itself.
+
+    On 2026-12-08 a board launched before `[[backup]]` was understood drew
+    `could not read [backup] ('list' object has no attribute 'get')`. That reads
+    as a fault in the producer, so two sessions went looking at the backup data,
+    which was correct throughout. The board was the stale thing and nothing on
+    the screen said so.
+
+    The check is the version in THIS PROCESS against the version in the tree it
+    was loaded from -- not file mtimes, which move on every edit and would mark
+    the board permanently stale while anyone works on the repository.
+    """
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+        self.b.C = dict.fromkeys(self.b.C, "")
+        self.b.C.update({"yel": "<YEL>", "dim": "<DIM>", "r": "<->"})
+        self.addCleanup(self.cfg.close)
+
+    def test_a_current_board_says_nothing(self):
+        """Silence is the normal case and must stay silent, or the line is noise
+        on every draw and read past on the one that matters."""
+        with mock.patch.object(self.b, "version_on_disk",
+                               lambda: (self.b.RUNNING_VERSION, None)):
+            self.assertIsNone(self.b.stale_board_line())
+
+    def test_an_older_process_names_both_versions_and_the_cure(self):
+        with mock.patch.object(self.b, "version_on_disk", lambda: ("9.9.9", None)):
+            line = self.b.stale_board_line()
+        self.assertIn(self.b.RUNNING_VERSION, line)
+        self.assertIn("9.9.9", line)
+        self.assertIn("restart this pane", line)
+        self.assertIn("<YEL>", line)
+
+    def test_it_claims_the_errors_below_it(self):
+        """The whole defect was a reader attributing a stale-code error to the
+        data. The line has to say that is possible, not merely that a restart is
+        available."""
+        with mock.patch.object(self.b, "version_on_disk", lambda: ("9.9.9", None)):
+            line = self.b.stale_board_line()
+        self.assertIn("below", line)
+        self.assertIn("not the data", line)
+
+    def test_a_version_it_cannot_read_is_said_not_skipped(self):
+        """Absence is this board's `?`, including about itself: one that could
+        not check its own age must not look like one that checked and was
+        current. Reachable -- the deploy worktree moves under a running board."""
+        with mock.patch.object(self.b, "version_on_disk",
+                               lambda: (None, "no such file or directory")):
+            line = self.b.stale_board_line()
+        self.assertIsNotNone(line)
+        self.assertIn("cannot read its own version", line)
+        self.assertIn("no such file or directory", line)
+
+    def test_the_reason_is_held_to_one_line(self):
+        """Same contract as every other foreign string on this board: what the
+        source says is evidence, how much room it gets is the board's."""
+        with mock.patch.object(self.b, "version_on_disk",
+                               lambda: (None, "boom\n" + "x" * 400)):
+            line = self.b.stale_board_line()
+        self.assertEqual(len(line.splitlines()), 1)
+
+    def test_the_real_reader_agrees_with_the_running_process(self):
+        """Unmocked, against the working tree: the board is loaded from it, so
+        the two must match and the live board must be quiet."""
+        disk, why = self.b.version_on_disk()
+        self.assertIsNone(why)
+        self.assertEqual(disk, self.b.RUNNING_VERSION)
+        self.assertIsNone(self.b.stale_board_line())
+
+    def test_the_line_reaches_the_drawn_board(self):
+        """Through `draw`, because a marker that is computed and not wired is
+        the same as no marker."""
+        agents = {"alpha": {"status": "idle", "pid": 11, "cwd": "alpha",
+                            "sessionId": "u-a"}}
+        panes = {"alpha": {"win": "1", "winname": "w", "pane": "%1",
+                           "quiet": False, "current": False}}
+        with mock.patch.object(self.b, "version_on_disk", lambda: ("9.9.9", None)), \
+             mock.patch.object(self.b, "panes", lambda: panes), \
+             mock.patch.object(self.b, "agents", lambda: agents), \
+             mock.patch.object(self.b, "load_cache", lambda: None), \
+             mock.patch.object(self.b, "last_activity", lambda cwd, sid: 10.0), \
+             mock.patch.object(self.b, "terminal", lambda: (120, 40, True)), \
+             mock.patch.object(self.b.versions, "installed", lambda *a, **k: "2.0.0"), \
+             mock.patch.object(self.b.versions, "target",
+                               lambda *a, **k: ("2.0.0", "/v/2.0.0")), \
+             mock.patch.object(self.b.versions, "of_pid", lambda pid: "2.0.0"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.b.draw(view="full")
+            out = buf.getvalue()
+        self.assertIn("restart this pane", out)
+
+
 class TwoReposFailIndependently(unittest.TestCase):
     """A second backup repo is a second line, not a second opinion.
 
