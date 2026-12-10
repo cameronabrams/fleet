@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-10
+
 ### Added
 
 - **`fleetboard --json`** prints the board's facts as one document and exits —
