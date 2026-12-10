@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-10
+
 ### Added
 
 - **`fleetmail fetch` repairs a forked mailbox instead of deadlocking on it.**
