@@ -1277,11 +1277,28 @@ def session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt, watchers=None):
 def print_full(facts, tgt):
     """Every session, every column. Returns the cwd width it chose, because the
     parked block below lines up against it."""
-    # 2 (mark) + 21 + 14 + 9 + 9 + 6 + 2 fixed, then cwd, then the variable work
-    # column. cwd sits before `work` and not after it: `work` has no fixed width,
-    # and a column that follows a ragged one cannot be scanned down.
-    cw = cwd_width(63 + 12)
-    print(f"  {C['dim']}{'session':<22}{'win':<14}{'state':<9}{'ver':<9}"
+    # WIDTHS COME FROM THIS DRAW'S DATA, for the reason `compact_layout` gives:
+    # a constant is wrong in both directions. `win` was a fixed 14 until
+    # 2026-12-10, when a window named for its content made `8:documentation`
+    # 15 characters. It ate its own separator and printed `documentationidle`
+    # on three rows -- a column overflowing on a 245-column pane, with ninety
+    # columns to spare. `name` was a fixed 21 with the same bug waiting behind
+    # it, and the compact view had been measuring all along: the full view
+    # holding its own constants was the second derivation.
+    #
+    # +1 on each so the longest value keeps its separating space. That is the
+    # whole of the overflow: 15 characters into a field of 14 does not truncate,
+    # it borrows the gap.
+    w = column_widths(facts, ("name", "win"))
+    nw, ww = w["name"] + 1, w["win"] + 1
+    # Everything left of cwd: 2 indent + 1 mark + name + win + state + ver + ctx
+    # + 2. Then 12 reserved for `work`. cwd sits before `work` and not after it:
+    # `work` has no fixed width, and a column following a ragged one cannot be
+    # scanned down.
+    prefix = 2 + 1 + nw + ww + 9 + 9 + 6 + 2
+    cw = cwd_width(prefix + 12)
+    # The heading spans the mark column, which the rows spend on `*`.
+    print(f"  {C['dim']}{'session':<{nw + 1}}{'win':<{ww}}{'state':<9}{'ver':<9}"
           f"{'ctx':>6}  {'cwd':<{cw}}  work{C['r']}")
     for f in facts:
         work = work_phrase(f)
@@ -1293,12 +1310,12 @@ def print_full(facts, tgt):
         # is a property of the column that has a neighbor; the last one on the
         # line has nothing to line up with.
         d = short_path(f["cwd"], cw)
-        print((f"  {f['mark']}{f['name']:<21}{f['win']:<14}"
+        print((f"  {f['mark']}{f['name']:<{nw}}{f['win']:<{ww}}"
                f"{f['state_color']}{f['state']:<9}{C['r']}"
                f"{f['ver_color']}{(f['ver'] or '?'):<9}{C['r']}{f['ctx']:>6}  "
                f"{C['dim']}{(f'{d:<{cw}}' if work else d)}{C['r']}  "
                f"{work}").rstrip())
-    return 63 + cw
+    return prefix + cw
 
 
 def compact_selection(facts, room):
@@ -1403,7 +1420,7 @@ def compact_layout(facts, width):
     """
     fields = ["name", "win", "state", "ctx"]
     while True:
-        w = compact_widths(facts, fields)
+        w = column_widths(facts, fields)
         cell = cell_width(fields, w)
         if cell + 2 <= width - 2 or len(fields) == 2:
             break
@@ -1411,7 +1428,7 @@ def compact_layout(facts, width):
     return fields, w, cell, max(1, (width - 2) // (cell + 2))
 
 
-def compact_widths(facts, fields):
+def column_widths(facts, fields):
     """Each field's width, from the longest value this draw will print.
 
     The header is measured too: a `state` column of nothing but `idle` is still

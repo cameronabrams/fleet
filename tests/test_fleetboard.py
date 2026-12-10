@@ -1425,11 +1425,19 @@ class NoClusterConfigured(unittest.TestCase):
                            "running unwatched", self.b.FLEET, "alpha")])
 
     def test_the_work_column_is_blank_and_the_stamp_says_why(self):
+        """The row must be taken from BELOW the heading. `the first line
+        containing alpha` is the note line above the table -- `alpha: a
+        registered watcher is dead` -- and this test read that line for months.
+        It passed because the old fixed columns put `work` past the end of that
+        sentence; measuring the columns moved the offset into the middle of the
+        word `dead` and the assertion finally looked at something."""
         import re
         out = re.sub(r"\x1b\[[0-9;]*m", "", self.draw())
         lines = out.splitlines()
-        col = [l for l in lines if "session" in l and "work" in l][0].index("work")
-        row = [l for l in lines if "alpha" in l][0]
+        head = [i for i, l in enumerate(lines)
+                if "session" in l and "work" in l][0]
+        col = lines[head].index("work")
+        row = [l for l in lines[head + 1:] if "alpha" in l][0]
         self.assertEqual(row[col:].strip(), "", row)
         self.assertIn("no [cluster] configured, so no cluster work", out)
         self.assertNotIn("cluster + context as of", out)
@@ -3404,7 +3412,84 @@ class TheCompactRosterReflows(unittest.TestCase):
         column count."""
         import inspect
         src = inspect.getsource(self.b.print_grid)
-        self.assertNotIn("compact_widths", src)
+        self.assertNotIn("column_widths", src)
+
+
+
+class TheFullViewMeasuresItsColumnsToo(unittest.TestCase):
+    """A fixed width does not truncate an over-long value; it borrows the gap.
+
+    Observed 2026-12-10 on a 245-column pane -- no width pressure at all. A
+    window named for its content made `8:documentation` 15 characters against
+    a `win` column of 14, so it consumed its own separating space and printed
+    `documentationidle`: two columns fused, on three rows. `name` carried the
+    same bug at a fixed 21, waiting for a session named one character longer.
+
+    The compact view had measured from the data since the day it reflowed. The
+    full view keeping its own constants was the second derivation of one width,
+    which is the family this repository keeps finding.
+    """
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+        self.b.C = dict.fromkeys(self.b.C, "")
+        self.addCleanup(self.cfg.close)
+
+    def rows(self, names, win):
+        agents = {n: {"status": "idle", "pid": 11, "cwd": "/home/u/r",
+                      "sessionId": "u-" + n} for n in names}
+        panes = {n: {"win": win.split(":")[0], "winname": win.split(":")[1],
+                     "pane": "%1", "quiet": False, "current": False}
+                 for n in names}
+        facts = self.b.session_facts(names, panes, agents, None, {}, True,
+                                     "2.0.0", [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.b.print_full(facts, "2.0.0")
+        return buf.getvalue().splitlines()
+
+    def test_a_long_window_label_does_not_fuse_into_the_state(self):
+        """The reported defect, exactly: 15 characters into a field of 14."""
+        out = self.rows(["alpha"], "8:documentation")
+        row = [l for l in out if "alpha" in l][0]
+        self.assertIn("8:documentation idle", row)
+        self.assertNotIn("documentationidle", row)
+
+    def test_a_long_session_name_keeps_its_separator_too(self):
+        """`name` was a fixed 21 and had the same bug waiting behind it."""
+        long = "a" * 24
+        row = [l for l in self.rows([long], "1:w") if long in l][0]
+        self.assertIn(long + " ", row)
+        self.assertNotIn(long + "1:w", row)
+
+    def test_short_values_do_not_pay_for_absent_long_ones(self):
+        """Measuring is not just widening. A fleet with numbered windows gets
+        its columns back, which is the same argument the compact view makes."""
+        wide = self.rows(["alpha"], "8:documentation")[0].index("state")
+        narrow = self.rows(["alpha"], "1:w")[0].index("state")
+        self.assertLess(narrow, wide)
+
+    def test_the_heading_sits_over_its_own_column(self):
+        """The rows spend one character on the mark and the heading does not,
+        so a heading padded to the same width as the name is off by one."""
+        out = self.rows(["alpha"], "8:documentation")
+        self.assertEqual(out[0].index("win"), out[1].index("8:documentation"))
+
+    def test_the_returned_width_matches_what_was_printed(self):
+        """The parked block lines up against this number, so a prefix that
+        drifts from the rows takes a second table with it."""
+        names = ["alpha"]
+        agents = {"alpha": {"status": "idle", "pid": 11, "cwd": "/home/u/r",
+                            "sessionId": "u-a"}}
+        panes = {"alpha": {"win": "8", "winname": "documentation", "pane": "%1",
+                           "quiet": False, "current": False}}
+        facts = self.b.session_facts(names, panes, agents, None, {}, True,
+                                     "2.0.0", [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            width = self.b.print_full(facts, "2.0.0")
+        head = buf.getvalue().splitlines()[0]
+        self.assertEqual(width, head.index("  work"))
 
 
 class TheFullViewMustFitWithRoomToSpare(unittest.TestCase):

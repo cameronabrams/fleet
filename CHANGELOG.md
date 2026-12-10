@@ -30,6 +30,29 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The full view measures `win` and `session` instead of assuming them.** A
+  fixed width does not truncate an over-long value, it borrows the separating
+  space: a window named for its content made `8:documentation` 15 characters
+  against a `win` column of 14 and printed `documentationidle` on three rows —
+  on a 245-column pane, with ninety columns to spare. `session` was a fixed 21
+  with the same bug one character away. The compact view had measured from the
+  data since it reflowed; the full view holding its own constants was the second
+  derivation of one width. `compact_widths` is now `column_widths`, since both
+  views use it.
+- **`fetched N ago` counts from the end of the fetch, not the timer's trigger.**
+  The failure clause read the service's exit and the success clause read the
+  timer's trigger — one fact, two clocks — so the age was overstated by the
+  length of the run and a fetch still in flight read as finished. Staleness still
+  comes from the timer, deliberately: a service that never finishes would
+  otherwise hold the age at its last completed run and read healthy for ever.
+  Note what this does not fix — a fetch run by hand moves neither number, because
+  both are systemd's record of the unit rather than of the work.
+
+Both reported by a peer session auditing the tools against their own inputs and
+the journal.
+
 ## [0.16.0] - 2026-12-10
 
 ### Added

@@ -270,6 +270,25 @@ def fetch(fleet, poll_minutes, show=None, now=None):
     if code:
         return "failed", dict(info, code=code, ran=ran,
                               meaning=CODES.get(code, "exit %d" % code))
+    # THE AGE OF A SUCCESS IS WHEN THE FETCH FINISHED, not when the timer fired.
+    # Those are different numbers -- a fetch takes as long as the mailbox takes,
+    # and one measured here ran eight minutes -- and the two clauses of this
+    # function were reading different clocks: the failure clause has always used
+    # the service's exit, the success clause used the timer's trigger. Two
+    # derivations of one fact, and the derived number was the earlier one, so
+    # `fetched N ago` overstated the age by the length of the run and claimed a
+    # fetch still in flight had finished.
+    #
+    # The staleness window above keeps the TIMER, deliberately: "has the timer
+    # stopped firing" is a question about the timer, and a service that never
+    # finishes would otherwise hold the age at its last completed run forever.
+    #
+    # Note what this does NOT fix. A fetch run by hand from a shell moves
+    # neither number, because both are systemd's record of the unit and not of
+    # the work. `fetched N ago` means the scheduled fetch, and a hand run is
+    # invisible to it either way.
+    if ran is not None:
+        info = dict(info, last=ran, age_s=now - ran)
     return "ok", info
 
 

@@ -328,6 +328,24 @@ because collapsing the two would lose the evidence that the delivery path had a 
 
 **A mailbox that cannot be read is never "no mail".** A failed pull says so and exits 4.
 
+What ``fetched N ago`` counts from
+----------------------------------
+
+The **end** of the last scheduled run, not the moment the timer fired. Those are
+different numbers — a fetch takes as long as the mailbox takes, and one measured
+on 2026-12-10 ran eight minutes — and until then this function read two clocks:
+the failure clause took the service's exit, the success clause took the timer's
+trigger. The age was overstated by the length of the run, and a fetch still in
+flight was reported as finished.
+
+Staleness still comes from the timer. "Has the timer stopped firing" is a
+question about the timer, and a service that never finishes would otherwise hold
+the age at its last completed run and read healthy for ever.
+
+A fetch run **by hand** moves neither number: both are systemd's record of the
+unit, not of the work. ``fetched N ago`` is about the scheduled fetch, and a hand
+run is invisible to it.
+
 A forked mailbox repairs itself
 -------------------------------
 

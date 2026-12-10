@@ -252,6 +252,32 @@ class TheFetchIsAskedOfSystemd(unittest.TestCase):
         self.assertEqual(state, "ok")
         self.assertAlmostEqual(info["age_s"], 300)
 
+    def test_the_age_of_a_success_is_when_the_fetch_FINISHED(self):
+        """The timer fired 21 minutes ago and the run ended 14 minutes ago; the
+        board said `fetched 21m ago`. Observed 2026-12-10, where the gap was
+        eight minutes of real fetching. The failure clause had always read the
+        service's exit and the success clause read the timer's trigger -- one
+        fact, two clocks, and the one in use was the earlier."""
+        state, info = self.fetch(show(timer(last=1000 * HOUR - 1260),
+                                      service(ran=1000 * HOUR - 840)))
+        self.assertEqual(state, "ok")
+        self.assertAlmostEqual(info["age_s"], 840)
+
+    def test_a_service_with_no_exit_stamp_keeps_the_timers_age(self):
+        """Rather than going blank or claiming age zero: a unit that has not
+        recorded an exit still fired, and the trigger is the only thing known."""
+        state, info = self.fetch(show(timer(last=1000 * HOUR - 300), service()))
+        self.assertEqual(state, "ok")
+        self.assertAlmostEqual(info["age_s"], 300)
+
+    def test_staleness_is_still_decided_by_the_timer(self):
+        """`has the timer stopped firing` is a question about the timer. If the
+        window moved to the service's exit, a fetch that never finishes would
+        hold the age at its last completed run and read healthy for ever."""
+        state, _ = self.fetch(show(timer(last=1000 * HOUR - 10 * HOUR),
+                                   service(ran=1000 * HOUR - 60)))
+        self.assertEqual(state, "stale")
+
     def test_no_unit_on_this_machine_is_not_a_healthy_timer(self):
         state, info = self.fetch(show(timer(loaded=False)))
         self.assertEqual(state, "none")

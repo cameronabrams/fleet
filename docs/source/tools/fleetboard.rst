@@ -678,6 +678,26 @@ A custom kernel set with ``kernel=`` in ``.wslconfig`` is **not supported**.
 Finding that file means asking Windows for the user's profile. On such a machine
 the board reads pending for as long as the custom kernel runs: wrong, but loudly.
 
+Every column is measured, not assumed
+-------------------------------------
+
+Both views take their column widths from **the data on this draw**. A constant is
+wrong in both directions: it wastes room on a fleet whose windows are numbered,
+and on a fleet whose windows are named it overflows.
+
+Overflow is the worse half, because a fixed width does not truncate an over-long
+value — it borrows the separating space. On 2026-12-10, on a 245-column pane with
+ninety columns to spare, a window named for its content made ``8:documentation``
+15 characters against a ``win`` column of 14::
+
+   site-repo            8:documentationidle     2.1.337    164k
+                          ^^^^^^^^^^^^^^^^^ two columns, fused
+
+The compact view had measured since the day it reflowed; the full view held its
+own constants, which was the second derivation of one width. It measures now, and
+the session name — a fixed 21, with the same bug waiting one character away — is
+measured with it.
+
 The board reports its own age
 -----------------------------
 
