@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-10
+
 ### Fixed
 
 - **The full view measures `win` and `session` instead of assuming them.** A
