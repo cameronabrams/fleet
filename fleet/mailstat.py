@@ -283,10 +283,15 @@ def fetch(fleet, poll_minutes, show=None, now=None):
     # stopped firing" is a question about the timer, and a service that never
     # finishes would otherwise hold the age at its last completed run forever.
     #
-    # Note what this does NOT fix. A fetch run by hand from a shell moves
-    # neither number, because both are systemd's record of the unit and not of
-    # the work. `fetched N ago` means the scheduled fetch, and a hand run is
-    # invisible to it either way.
+    # "By hand" is TWO cases and they differ. `systemctl --user start` runs the
+    # UNIT, so it moves this exit stamp and leaves the timer's trigger alone --
+    # which is the gap that exposed all this: a repair run that way finished
+    # 7m38s after a trigger whose own run had failed, and the board went on
+    # printing the trigger. Reading the exit makes that run visible.
+    #
+    # A bare `fleetmail fetch` in a shell runs neither the timer nor the unit,
+    # so it moves nothing and stays invisible here. These are systemd's record
+    # of the unit, not of the work.
     if ran is not None:
         info = dict(info, last=ran, age_s=now - ran)
     return "ok", info

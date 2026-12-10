@@ -47,8 +47,11 @@ entries and makes you confirm the bump against this list.
   length of the run and a fetch still in flight read as finished. Staleness still
   comes from the timer, deliberately: a service that never finishes would
   otherwise hold the age at its last completed run and read healthy for ever.
-  Note what this does not fix — a fetch run by hand moves neither number, because
-  both are systemd's record of the unit rather than of the work.
+  "By hand" is two cases: `systemctl --user start` runs the unit and so moves the
+  exit stamp but not the trigger, and reading the exit makes that run visible —
+  which is the gap that exposed this. A bare `fleetmail fetch` in a shell runs
+  neither and stays invisible, because both numbers are systemd's record of the
+  unit rather than of the work.
 
 Both reported by a peer session auditing the tools against their own inputs and
 the journal.

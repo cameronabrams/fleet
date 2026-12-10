@@ -342,9 +342,16 @@ Staleness still comes from the timer. "Has the timer stopped firing" is a
 question about the timer, and a service that never finishes would otherwise hold
 the age at its last completed run and read healthy for ever.
 
-A fetch run **by hand** moves neither number: both are systemd's record of the
-unit, not of the work. ``fetched N ago`` is about the scheduled fetch, and a hand
-run is invisible to it.
+"By hand" is **two cases**, and they differ. ``systemctl --user start`` runs the
+*unit*, so it moves the service's exit stamp and leaves the timer's trigger
+alone — which is the gap that exposed this. On 2026-12-10 the timer's own run
+failed at 09:19:53, a repair was started that way and finished at 09:27:31, and
+the board went on printing the 09:19:52 trigger. Reading the exit makes that run
+visible.
+
+A bare ``fleetmail fetch`` in a shell runs neither the timer nor the unit, so it
+moves nothing and stays invisible here. Both numbers are systemd's record of the
+unit, not of the work.
 
 A forked mailbox repairs itself
 -------------------------------
