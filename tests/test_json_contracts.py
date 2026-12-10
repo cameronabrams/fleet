@@ -38,6 +38,17 @@ def documented_keys(rst_path):
     if i < 0:
         return set()
     section = text[i:]
+    # BOUNDED AT THE NEXT HEADING. This used to run to the end of the file, so
+    # the promise above -- "only that section" -- held only while the --json
+    # section happened to be last on the page. Appending any prose below it
+    # swept that prose in, and the failure named a word out of a sentence:
+    # "fleetwatch.rst documents ``fleetwatch`` but fleetwatch never names it".
+    # A check whose scope depends on where a section sits in a file is a check
+    # that starts failing for a reason unrelated to what it tests.
+    body = section[section.find("\n", section.find("\n") + 1):]
+    nxt = re.search(r"\n[^\n]+\n-{3,}\s*\n", body)
+    if nxt:
+        section = section[:len(section) - len(body) + nxt.start()]
     # ``name`` in a list-table cell, and the run of ``name``s in the prose
     # sentence that lists a row's fields.
     return {m.group(1) for m in re.finditer(r"``([a-z_][a-z0-9_]*)``", section)}
@@ -70,6 +81,27 @@ class DocumentedKeysAreEmitted(unittest.TestCase):
                                f"{page}: found {len(keys)} documented keys -- the "
                                f"``--json`` section heading has probably moved, and "
                                f"this check is passing by finding nothing")
+
+    def test_the_scan_stops_at_the_next_heading(self):
+        """It used to read to the end of the file, so the "only that section"
+        promise held only while ``--json`` happened to be the last section on
+        the page. Appending prose below it swept the prose in, and the failure
+        named a word out of an ordinary sentence."""
+        import tempfile
+        page = os.path.join(tempfile.mkdtemp(), "p.rst")
+        with open(page, "w") as f:
+            f.write("``--json``\n----------\n\nIt emits ``alpha`` and ``beta``.\n\n"
+                    "Something else entirely\n-----------------------\n\n"
+                    "This paragraph mentions ``gamma``, which is not a key.\n")
+        self.assertEqual(documented_keys(page), {"alpha", "beta"})
+
+    def test_a_json_section_that_is_last_on_the_page_still_scans(self):
+        """The bound must not eat the section when there is no next heading."""
+        import tempfile
+        page = os.path.join(tempfile.mkdtemp(), "p.rst")
+        with open(page, "w") as f:
+            f.write("``--json``\n----------\n\nIt emits ``alpha`` and ``beta``.\n")
+        self.assertEqual(documented_keys(page), {"alpha", "beta"})
 
     def test_the_flag_each_page_documents_is_actually_accepted(self):
         for tool, page, _ in CONTRACTS:

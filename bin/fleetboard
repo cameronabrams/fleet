@@ -732,6 +732,17 @@ def fetch_clause(f_state, f):
         return "the fetch timer has not run yet", True
     if f_state == "failed":
         when = " %s ago" % age(f["ran"]) if f.get("ran") else ""
+        # ONE failure and a RUN of them want opposite things from a reader: the
+        # first is usually a blip that the next tick clears, the second is a
+        # fetcher that is not coming back. systemd cannot tell them apart for a
+        # timer-driven oneshot, so `fleetmail` keeps the count and it is said
+        # here. A count of None stays silent rather than claiming "the last",
+        # which would be this line asserting a first failure it cannot see.
+        n = f.get("streak")
+        if n is not None and n > 1:
+            since = " SINCE %s ago" % age(f["streak_since"]) if f.get("streak_since") else ""
+            return ("%d FETCHES IN A ROW HAVE FAILED%s (exit %d: %s)"
+                    % (n, since, f["code"], oneline(f.get("meaning"), lo=24)), True)
         return ("THE LAST FETCH FAILED%s (exit %d: %s)"
                 % (when, f["code"], oneline(f.get("meaning"), lo=24)), True)
     if f_state == "off":

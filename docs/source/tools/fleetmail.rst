@@ -498,3 +498,48 @@ Exit codes
      - the mailbox could not be reached
    * - ``5``
      - delivered as files, but at least one session could not be told
+
+One failed fetch and a hundred in a row
+---------------------------------------
+
+systemd keeps no consecutive-failure count for a timer-driven oneshot. It
+records the last run's exit status and nothing more, so a fetcher that has
+failed every tick for a day is indistinguishable from one that failed thirty
+seconds ago because a router rebooted. Those two ask opposite things of a
+human, and the board could not tell them apart.
+
+So ``fleetmail`` keeps the count itself, in ``<state>/fetch-history.json``
+(:mod:`fleet.fetchlog`), and the board says it::
+
+   3 FETCHES IN A ROW HAVE FAILED SINCE 2h ago (exit 4: the mailbox could not be reached)
+
+Two rules decide what goes in that file, and each exists because its opposite
+was the tempting shortcut.
+
+**A hand-run fetch does not clear the timer's streak.** The first thing anyone
+does when the board reports a failed fetch is run ``fleetmail fetch`` by hand to
+see what happens. If that run counted, looking at the problem would erase the
+evidence of it, and a fetcher broken all day would report a clean streak to
+everybody who checked. A hand run *is* recorded — it is a real fetch — but it is
+recorded as attended, and the streak counts unattended runs only. systemd sets
+``INVOCATION_ID`` in the environment of a unit's own processes and nothing else
+does, so the two are told apart by fact rather than by guess.
+
+**An absent history is not a history of successes.** No file means no run has
+recorded itself yet — an old install, or a state directory just created — and
+the count is then ``None``, never ``0``. Zero would say *this is the first
+failure*, which is a claim; the file's absence supports no claim at all. The
+board falls back to ``THE LAST FETCH FAILED``, which says what systemd saw and
+asserts nothing about what came before it. A history that exists and cannot be
+read is reported as itself, for the same reason.
+
+The outcome is written in a ``finally``, so every path out of the fetch records
+one — including a crash, which records as a failure. A run that died is not a
+run that never happened: left unrecorded it would shorten the streak by one, and
+short is the reassuring direction. Failing to *write* the history is not failing
+to fetch, so that problem is printed and the fetch's own exit code stands.
+
+The file is a bounded ring of the last fifty runs. A history that grew without
+limit would become the very defect described under
+:doc:`fleetwatch <fleetwatch>` — a number nobody can act on, in a file nobody
+can read.

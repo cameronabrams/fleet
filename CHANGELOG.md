@@ -30,6 +30,66 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Added
+
+- **`fleetmail` keeps its own fetch-failure history**, in
+  `<state>/fetch-history.json` (`fleet/fetchlog.py`), and the board reports a
+  run of failures as a run: `3 FETCHES IN A ROW HAVE FAILED SINCE 2h ago`.
+  systemd keeps no consecutive-failure count for a timer-driven oneshot — it
+  records the last run's exit status and nothing else — so a fetcher that has
+  failed every tick for a day read exactly like one that failed thirty seconds
+  ago because a router rebooted. Those ask opposite things of a human.
+
+  A hand-run fetch does **not** clear the streak. The first thing anyone does
+  when the board says the fetch failed is run it by hand to see; if that
+  counted, looking at the problem would erase the evidence of it. The run is
+  recorded, but as attended, and the streak counts unattended runs only —
+  told apart by `INVOCATION_ID`, which systemd sets for a unit's own processes
+  and nothing else does.
+
+  An absent history gives `None`, never `0`: zero would assert "this is the
+  first failure", and a missing file supports no claim at all. The board then
+  falls back to `THE LAST FETCH FAILED`, which says only what systemd saw. A
+  history that exists and cannot be read is reported as itself. The outcome is
+  written in a `finally`, so a crash records as a failure rather than as
+  nothing — an unrecorded run would shorten the streak, and short is the
+  reassuring direction. The file is a bounded ring of fifty runs.
+
+### Fixed
+
+- **The `--json` contract check read past the section it documents.**
+  `documented_keys` promised "only that section" and took everything from the
+  `` ``--json`` `` heading to the end of the file, so the promise held only
+  while that section happened to be last on the page. Appending any prose below
+  it swept the prose in and checked it for JSON keys; the failure then named a
+  word out of an ordinary sentence. A check whose scope depends on where a
+  section sits in a file starts failing for reasons unrelated to what it tests.
+  It is now bounded at the next heading, with a guard for each end of that
+  bound -- and the existing "is it looking at a real section" test still holds
+  it to more than five keys per page, so the narrowing cannot go too far.
+
+### Changed
+
+- **The count of old undelivered nudges says what it is made of.**
+  `fleetwatch` ended its delivery section with a bare number of nudges older
+  than its window, and that number **cannot reach zero**: nothing retires a row
+  from it, because a nudge from eleven weeks ago can never be delivered now. The
+  tool already names that defect one function above, about quarantined mail — *a
+  count that cannot reach zero is a count a reader learns to skip* — and had it
+  unnoticed here.
+
+  It cannot be fixed by making the number go down, since the rows are genuinely
+  undeliverable and dropping them would hide real holes. So the line now carries
+  the age span and the concentration: `29 to 83 days old, 66 of them alpha`,
+  with `Nothing retires these ... It is history, not a backlog.` Sixty losses
+  against one stuck session is one story and sixty spread across the fleet is
+  another, and the count alone could not tell them apart. The grouping is by the
+  record's `session` field, never by parsing the reason sentence. A leader is
+  named only when it holds more than half; at or below half the number of
+  distinct sessions is reported instead, because naming one would assert a
+  pattern the data does not show.
+
+
 ## [0.17.0] - 2026-12-10
 
 ### Added

@@ -11,6 +11,7 @@ two places on arrival.
 """
 import contextlib, datetime, io, json, os, tempfile, textwrap, time, unittest
 from unittest import mock
+from fleet import fetchlog
 from fleet import mailstat
 from tests.support import APP, BASE_TOML, FakeConfig, load_tool
 
@@ -2653,6 +2654,37 @@ poll_minutes = 15
         self.assertIn("THE LAST FETCH FAILED", got)
         self.assertIn("the mailbox could not be reached", got)
         self.assertIn("<RED>", got)
+
+    def test_a_run_of_failures_is_not_reported_as_one_failure(self):
+        """A blip and an outage read identically off systemd, which keeps no
+        consecutive count for a timer-driven oneshot. The first clears itself
+        on the next tick; the second needs a human now. `fleetmail` keeps the
+        count so this line can tell the reader which one they are looking at."""
+        self.fine()
+        self.units["service"]["ExecMainStatus"] = "4"
+        for at in (1000, 2000, 3000):
+            fetchlog.record(self.cfg.state, 4, now=at, env={"INVOCATION_ID": "x"})
+        got = self.line()
+        self.assertIn("3 FETCHES IN A ROW HAVE FAILED", got)
+        self.assertNotIn("THE LAST FETCH FAILED", got)
+
+    def test_with_no_history_the_line_does_not_claim_a_first_failure(self):
+        """"THE LAST FETCH FAILED" is the honest wording when the count is not
+        known: it says what systemd saw and asserts nothing about what came
+        before it."""
+        self.fine()
+        self.units["service"]["ExecMainStatus"] = "4"
+        got = self.line()
+        self.assertIn("THE LAST FETCH FAILED", got)
+        self.assertNotIn("IN A ROW", got)
+
+    def test_a_single_recorded_failure_still_reads_as_the_last_one(self):
+        self.fine()
+        self.units["service"]["ExecMainStatus"] = "4"
+        fetchlog.record(self.cfg.state, 4, now=3000, env={"INVOCATION_ID": "x"})
+        got = self.line()
+        self.assertIn("THE LAST FETCH FAILED", got)
+        self.assertNotIn("IN A ROW", got)
 
     def test_a_timer_that_has_never_run_is_not_one_that_just_ran(self):
         self.units["timer"]["LastTriggerUSec"] = ""

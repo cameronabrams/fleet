@@ -308,6 +308,65 @@ class Delivery(Base):
         h = self.w.nudge_holes()
         self.assertEqual((h["silent"], h["older"]), ([], 1))
 
+    # `older` is a count that cannot reach zero: nothing retires a row from it,
+    # because a nudge from eleven weeks ago can never be delivered now. The
+    # repository already named that defect for `mail_stuck` one function above
+    # -- "a count that cannot reach zero is a count a reader learns to skip" --
+    # and this one had it unnoticed. It cannot be fixed by making the number go
+    # down, so it is fixed by making the number SAY WHAT IT IS.
+
+    def test_the_older_count_says_how_old_its_oldest_is(self):
+        """A bare growing number reads as "N things are wrong right now". The
+        span is what distinguishes an archive from a backlog, so it is printed."""
+        self.write(self.rec(ago_h=24 * 9, outcome="not delivered", reason="x",
+                            push="push muted (y)"),
+                   self.rec(ago_h=24 * 83, outcome="not delivered", reason="x",
+                            push="push muted (y)"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.w.print_delivery(self.w.nudge_holes())
+        self.assertIn("9 to 83 days old", out.getvalue())
+
+    def test_the_older_count_names_the_session_it_is_concentrated_in(self):
+        """Sixty losses against one stuck session is one story; sixty spread
+        across the fleet is a different one. The count alone cannot tell them
+        apart, and the difference is the whole of what a reader would act on."""
+        self.write(*([self.rec(ago_h=24 * 20, outcome="not delivered", reason="x",
+                               push="push muted (y)")] * 3),
+                   self.rec(ago_h=24 * 20, session="beta", outcome="not delivered",
+                            reason="x", push="push muted (y)"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.w.print_delivery(self.w.nudge_holes())
+        self.assertIn("3 of them alpha", out.getvalue())
+
+    def test_a_scattered_older_count_does_not_claim_a_concentration(self):
+        """Naming a leader that holds half or less would assert a pattern the
+        data does not show -- the same failure as rendering absence as a value,
+        one level up. At or below half it reports the spread instead."""
+        self.write(self.rec(ago_h=24 * 20, outcome="not delivered", reason="x",
+                            push="push muted (y)"),
+                   self.rec(ago_h=24 * 20, session="beta", outcome="not delivered",
+                            reason="x", push="push muted (y)"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.w.print_delivery(self.w.nudge_holes())
+        self.assertIn("across 2 session(s)", out.getvalue())
+        self.assertNotIn("of them alpha", out.getvalue())
+        self.assertNotIn("of them beta", out.getvalue())
+
+    def test_the_older_count_says_it_cannot_go_down(self):
+        """Without this, a reader waits for a number to clear that never will,
+        and learns to skip the line -- which costs the real hole that turns up
+        inside it later."""
+        self.write(self.rec(ago_h=24 * 30, outcome="not delivered", reason="x",
+                            push="push muted (y)"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.w.print_delivery(self.w.nudge_holes())
+        self.assertIn("only grows", out.getvalue())
+        self.assertIn("history, not a backlog", out.getvalue())
+
     def test_session_filter(self):
         self.write(self.rec(outcome="not delivered", reason="x", push="push muted (y)"),
                    self.rec(session="beta", outcome="not delivered", reason="x",

@@ -12,11 +12,13 @@ Nothing here touches the real systemd units or the real state directory: every
 probe is injected, and `FakeConfig` owns the state.
 """
 import json
+import tempfile
 import os
 import time
 import unittest
 from unittest import mock
 
+from fleet import fetchlog
 from fleet import mailstat
 from tests.support import FakeConfig
 
@@ -366,6 +368,64 @@ class TheFetchIsAskedOfSystemd(unittest.TestCase):
         self.assertIsNone(mailstat._epoch("Wed 2026-11-18 09:39:17 EST"))
         self.assertIsNone(mailstat._epoch(""))
         self.assertEqual(mailstat._epoch("@1795012757"), 1795012757)
+
+
+class AFailedFetchSaysHowManyInARow(unittest.TestCase):
+    """systemd keeps no consecutive-failure count for a timer-driven oneshot.
+
+    One failure is usually a blip the next tick clears; a run of them is a
+    fetcher that is not coming back. They ask opposite things of a human and
+    the unit cannot tell them apart, so `fleetmail`'s own history is read too.
+    """
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def failed(self, state=None):
+        return mailstat.fetch("testfleet", 15,
+                              show=show(timer(last=1000 * HOUR - 300),
+                                        service(code=4, ran=1000 * HOUR - 290)),
+                              now=1000 * HOUR, state=state)
+
+    def rec(self, code, at, unattended=True):
+        fetchlog.record(self.d, code, now=at,
+                        env={"INVOCATION_ID": "x"} if unattended else {})
+
+    def test_the_streak_travels_with_the_failure(self):
+        self.rec(4, 1000 * HOUR - 3600)
+        self.rec(4, 1000 * HOUR - 290)
+        state, info = self.failed(self.d)
+        self.assertEqual(state, "failed")
+        self.assertEqual(info["streak"], 2)
+        self.assertEqual(info["streak_since"], 1000 * HOUR - 3600)
+
+    def test_no_history_yet_gives_no_count_rather_than_a_count_of_one(self):
+        """A zero or a one here would assert "this is the first", which is
+        exactly the claim an absent file cannot support."""
+        state, info = self.failed(self.d)
+        self.assertEqual(state, "failed")
+        self.assertIsNone(info["streak"])
+        self.assertIn("no unattended fetch on record", info["streak_why"])
+
+    def test_an_unreadable_history_is_named_not_silently_treated_as_none(self):
+        with open(fetchlog.path(self.d), "w") as f:
+            f.write("{not json")
+        state, info = self.failed(self.d)
+        self.assertIsNone(info["streak"])
+        self.assertIn("fetch-history.json", info["streak_why"])
+
+    def test_without_a_state_dir_the_count_is_absent_and_says_nothing(self):
+        """A caller that did not ask gets no invented answer and no complaint."""
+        state, info = self.failed(None)
+        self.assertEqual(state, "failed")
+        self.assertIsNone(info["streak"])
+        self.assertIsNone(info["streak_why"])
+
+    def test_a_hand_run_between_failures_does_not_shorten_the_count(self):
+        self.rec(4, 1000 * HOUR - 3600)
+        self.rec(0, 1000 * HOUR - 1800, unattended=False)
+        self.rec(4, 1000 * HOUR - 290)
+        _, info = self.failed(self.d)
+        self.assertEqual(info["streak"], 2)
 
 
 class TheProbeIsReachableByATest(unittest.TestCase):

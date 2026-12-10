@@ -504,7 +504,15 @@ def nudge_holes(only=None, days=NUDGE_DAYS):
     first use. An unreadable or unparseable one is not, and is reported as itself,
     because "no rows" must never be something the check produced by failing.
     """
+    # `older` is a count that CANNOT REACH ZERO, for the same reason the comment
+    # below gives for `mail_stuck` -- and unlike that one it cannot be fixed by
+    # adding a clause, because an undelivered nudge from 83 days ago can never
+    # be delivered now. Nothing retires a row from it. So it is reported with
+    # its SHAPE: how old the oldest is, and which session it is concentrated in.
+    # A bare growing number is a number a reader learns to skip, and the cost of
+    # that habit is the one real hole that turns up inside it later.
     res = {"silent": [], "pushed": [], "dangling": [], "older": 0, "resolved": 0,
+           "older_oldest_d": None, "older_newest_d": None, "older_sessions": {},
            "bad_lines": 0,
            "unreadable": None, "days": days, "mail_stuck": 0, "mail_error": None,
            "log": NUDGELOG}
@@ -561,8 +569,21 @@ def nudge_holes(only=None, days=NUDGE_DAYS):
             continue
         t, out = _when(r), r.get("outcome")
         if t < cut:
-            res["older"] += int(out == "not delivered" and lost_the_news(r)
-                                and not resolved_by_hand(r, informed))
+            if (out == "not delivered" and lost_the_news(r)
+                    and not resolved_by_hand(r, informed)):
+                res["older"] += 1
+                age = (now - t).days
+                if res["older_oldest_d"] is None or age > res["older_oldest_d"]:
+                    res["older_oldest_d"] = age
+                if res["older_newest_d"] is None or age < res["older_newest_d"]:
+                    res["older_newest_d"] = age
+                # Grouped by the SESSION field, which is structural, never by
+                # parsing the reason sentence. Concentration is the fact worth
+                # having -- sixty losses against one stuck session is one story,
+                # sixty spread across the fleet is a different one -- and a
+                # prose parse would answer it by guessing.
+                who = r.get("session") or "?"
+                res["older_sessions"][who] = res["older_sessions"].get(who, 0) + 1
             continue
         if out == "not delivered" and lost_the_news(r) and resolved_by_hand(r, informed):
             res["resolved"] += 1
@@ -643,6 +664,30 @@ def print_clients(attached, err):
         print("   reads the Claude credentials, the gh token and the ssh key, none of")
         print("   which need tmux. Detach the stranger, then rotate those three.")
 
+def _older_shape(h):
+    """What the `older` count is MADE OF, in one clause.
+
+    A number with no shape invites exactly one reading -- "80 things are wrong"
+    -- and that reading is false here: these are mostly one session's retries
+    timing out, months ago. Saying so is what keeps the count readable as the
+    archive it is.
+    """
+    old_d, new_d = h.get("older_oldest_d"), h.get("older_newest_d")
+    span = ("%d to %d days old" % (new_d, old_d) if old_d is not None
+            and new_d is not None and old_d != new_d
+            else "%d days old" % old_d if old_d is not None
+            else "age not recorded")
+    by = h.get("older_sessions") or {}
+    if not by:
+        return span
+    who, n = max(by.items(), key=lambda kv: (kv[1], kv[0]))
+    # Only claimed when it IS a concentration. Below half, naming the leader
+    # would imply a pattern the data does not show, so the count of distinct
+    # sessions is the honest summary instead.
+    if n * 2 > h["older"]:
+        return "%s, %d of them %s" % (span, n, who)
+    return "%s, across %d session(s)" % (span, len(by))
+
 def print_delivery(h):
     """The delivery half of the report. Prints nothing when there is nothing to
     say AND the log could be read; says so when it could not."""
@@ -672,8 +717,11 @@ def print_delivery(h):
             print("   %s  %s / %s   last said: %s" % (_stamp(r), r.get("session", "?"),
                   r.get("job", "?"), r.get("reason", "?")))
     if h["older"]:
-        print("\n   (%d undelivered nudge(s) older than %d days, not shown)"
+        print("\n   (%d undelivered nudge(s) older than %d days, not shown."
               % (h["older"], h["days"]))
+        print("    %s." % _older_shape(h))
+        print("    Nothing retires these -- a nudge this old cannot be delivered")
+        print("    now -- so the number only grows. It is history, not a backlog.)")
     # Dim and counted, not silent. Somebody asserting that a result arrived is
     # weaker evidence than a delivery, so it leaves a mark a reader can audit in
     # the log -- and it ages out of the window like everything else here rather

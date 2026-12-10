@@ -41,6 +41,8 @@ import re
 import subprocess
 import time
 
+from fleet import fetchlog
+
 # Both unit names come from the fleet's own name, exactly as `fleetmail timer`
 # generates them. One derivation, so a renamed fleet moves both ends together.
 def unit(fleet, suffix):
@@ -206,7 +208,7 @@ CODES = {2: "refused", 4: "the mailbox could not be reached",
          6: "the mailbox is readable; its local history needs a hand"}
 
 
-def fetch(fleet, poll_minutes, show=None, now=None):
+def fetch(fleet, poll_minutes, show=None, now=None, state=None):
     """(state, info) for the scheduled fetch. State is one of:
 
       "ok"       -- the timer is active and triggered within the window
@@ -227,6 +229,13 @@ def fetch(fleet, poll_minutes, show=None, now=None):
     is for a short poll -- at `poll_minutes = 1` a window of three minutes would
     spend most of its time red for no reason, and a line that is usually red is a
     line nobody reads on the day it is true.
+
+    "failed" says only that the LAST run failed, because that is all systemd
+    keeps for a timer-driven oneshot. One failure and a hundred in a row look
+    identical to it, and they ask opposite things of a human. With `state`, the
+    history `fleetmail` keeps for itself (`fleet/fetchlog.py`) is read too and
+    the count travels with the failure. Without `state`, or with no history yet,
+    the count is None -- NOT zero, which would read as "this is the first".
     """
     now = time.time() if now is None else now
     # Resolved HERE and not as a default argument. A default binds the function
@@ -268,8 +277,23 @@ def fetch(fleet, poll_minutes, show=None, now=None):
     # failure to the attempt that replaced it.
     ran = _epoch(s.get("ExecMainExitTimestamp"))
     if code:
-        return "failed", dict(info, code=code, ran=ran,
-                              meaning=CODES.get(code, "exit %d" % code))
+        bad = dict(info, code=code, ran=ran,
+                   meaning=CODES.get(code, "exit %d" % code),
+                   streak=None, streak_since=None, streak_why=None)
+        if state is not None:
+            runs, err = fetchlog.read(state)
+            if err:
+                # An unreadable history is not an empty one. Saying which it was
+                # keeps "we do not know how long this has been failing" from
+                # arriving on a screen as "it just started".
+                bad["streak_why"] = err
+            else:
+                n, since = fetchlog.streak(runs)
+                bad["streak"], bad["streak_since"] = n, since
+                if n is None:
+                    bad["streak_why"] = ("no unattended fetch on record yet in %s"
+                                         % fetchlog.path(state))
+        return "failed", bad
     # THE AGE OF A SUCCESS IS WHEN THE FETCH FINISHED, not when the timer fired.
     # Those are different numbers -- a fetch takes as long as the mailbox takes,
     # and one measured here ran eight minutes -- and the two clauses of this
@@ -307,7 +331,7 @@ def read(mail, state, show=None, now=None):
     """
     now = time.time() if now is None else now
     f_state, f_info = fetch(mail["fleet"], mail.get("poll_minutes", 5),
-                            show=show, now=now)
+                            show=show, now=now, state=state)
     data = {"fleet": mail["fleet"], "fetch": f_state, "fetch_info": f_info}
     recs, err = read_delivered(state)
     if recs is None:

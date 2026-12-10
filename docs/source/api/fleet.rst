@@ -14,6 +14,7 @@ Submodules
 
    fleet.agents
    fleet.config
+   fleet.fetchlog
    fleet.history
    fleet.identity
    fleet.kernels

@@ -424,3 +424,38 @@ for one the watcher wrote.
 **They are part of this contract, not private.** ``_states`` is the only route by
 which a job that ended badly reaches a caller — the job is over, so it holds no
 watcher and appears in no live row.
+
+An old undelivered nudge is history, not a backlog
+--------------------------------------------------
+
+The delivery section ends with a count of undelivered nudges older than its
+window::
+
+   (75 undelivered nudge(s) older than 7 days, not shown.
+    29 to 83 days old, 66 of them alpha.
+    Nothing retires these -- a nudge this old cannot be delivered
+    now -- so the number only grows. It is history, not a backlog.)
+
+The first line used to be the whole of it, and it was a number that **cannot
+reach zero**. Nothing retires a row from it: an undelivered nudge from eleven
+weeks ago can never be delivered, and no amount of the fleet working correctly
+makes the figure smaller. ``fleetwatch`` already names that defect one function
+above, about quarantined mail — *a count that cannot reach zero is a count a
+reader learns to skip* — and this one had it unnoticed.
+
+Unlike the mail count it cannot be fixed by making the number go down, because
+the rows are genuinely undeliverable and dropping them would hide real holes.
+So it is fixed by making the number **say what it is made of**:
+
+*How old.* The span separates an archive from a backlog. Nine days is recent
+enough to ask about; eighty-three is not.
+
+*How concentrated.* Sixty losses against one stuck session is one story, and
+sixty spread across the fleet is a different one. The count alone cannot tell
+them apart, and that difference is the whole of what a reader would act on.
+The grouping is by the record's ``session`` field, which is structural — never
+by parsing the reason sentence, which would answer the question by guessing.
+
+A leader is named only when it holds **more than half**. At or below half,
+naming one would assert a pattern the data does not show, so the number of
+distinct sessions is reported instead.

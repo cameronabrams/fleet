@@ -1,6 +1,7 @@
 import contextlib, io, json, os, subprocess, sys, time, unittest
 from unittest import mock
 from fleet import mailstat
+from fleet import fetchlog
 from tests.support import FakeConfig, load_tool
 
 TOML = """
@@ -373,6 +374,45 @@ class AForkedMailboxUsedToDeadlockForever(Base):
         out = buf.getvalue()
         self.assertIn("NOT unreachable", out)
         self.assertIn("one git command", out)
+
+
+class EveryFetchRecordsWhatItDid(Base):
+    """`fleetmail` keeps its own history because systemd keeps no consecutive
+    failure count for a timer-driven oneshot. A history with gaps in it would
+    be worse than none: a streak reads one short for every run that failed to
+    record itself, and short is the reassuring direction."""
+
+    def history(self):
+        return fetchlog.read(self.m.STATE)[0]
+
+    def test_a_failing_fetch_is_recorded_with_its_code(self):
+        self.pull_ok = (False, "could not reach the mailbox", 4)
+        code, _ = self.run_main("fetch")
+        self.assertEqual(code, 4)
+        self.assertEqual([r["code"] for r in self.history()], [4])
+
+    def test_a_clean_fetch_is_recorded_too(self):
+        """Only a recorded success can end a streak."""
+        code, out = self.run_main("fetch")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r["code"] for r in self.history()], [0])
+
+    def test_a_crash_records_as_a_failure_rather_than_as_nothing(self):
+        """A run that died is not a run that never happened. Left unrecorded it
+        would shorten the streak by one, which is the direction that reads as
+        healthier than the truth."""
+        with mock.patch.object(self.m, "_fetch_body",
+                               side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.run_main("fetch")
+        self.assertEqual([r["code"] for r in self.history()], [1])
+
+    def test_a_shell_run_is_recorded_as_attended(self):
+        """The tests run outside systemd, so this is the hand-run case: it is
+        recorded, and it is marked so it cannot clear the timer's streak."""
+        self.run_main("fetch")
+        self.assertFalse(self.history()[0]["unattended"])
+        self.assertEqual(fetchlog.streak(self.history()), (None, None))
 
 
 class Inbox(Base):
@@ -785,7 +825,10 @@ class AFailedNudgeUsedToBePermanent(Base):
         """A flag would reproduce the defect exactly: something that only works
         when somebody thinks to look again. Nobody looked for ten days."""
         import inspect
-        src = inspect.getsource(self.m.do_fetch)
+        # `_fetch_body` is where the work is: `do_fetch` is now only the wrapper
+        # that records the outcome. Reading the wrapper instead would make this
+        # guard pass on a body that had lost the retry entirely.
+        src = inspect.getsource(self.m._fetch_body)
         self.assertIn("retry_undelivered(a, seen)", src)
         self.assertNotIn("if a.retry", src)
 
