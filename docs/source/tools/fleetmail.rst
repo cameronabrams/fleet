@@ -328,6 +328,42 @@ because collapsing the two would lose the evidence that the delivery path had a 
 
 **A mailbox that cannot be read is never "no mail".** A failed pull says so and exits 4.
 
+A forked mailbox repairs itself
+-------------------------------
+
+Several fleets push to one mailbox, and a fetch takes long enough to overlap
+another fleet's push. When it does, this fleet's ``inbox: <fleet> after fetch``
+commit is written on a parent that is no longer the tip; ``main`` goes ahead one
+and behind one, and ``pull --ff-only`` refuses.
+
+**It cannot heal on its own.** Every later fetch rebuilds the same commit on the
+same stale parent and aborts identically. One of these ran 28 fires across 11.5
+hours on 2026-12-09 and would have continued until a human looked — reported the
+whole time as a mailbox that could not be reached, about a mailbox that was
+reachable throughout.
+
+The losing commit is the one commit in the repository with nothing to lose:
+``INBOX.md`` is **derived**, rebuilt from the mail files by every fetch. So the
+fetch drops it, takes the mailbox's history, and says it did — three guards
+first, because this discards committed history:
+
+* every local-only commit is this fleet's inbox commit, **by subject**;
+* those commits touched the inbox index and **nothing else**;
+* no tracked file other than the index has uncommitted changes.
+
+If any one fails, nothing is discarded and the tool says what is in the way. A
+message written here and not yet pushed is not derived, and losing one would be a
+worse failure than the deadlock this repairs.
+
+``reset --hard`` rather than ``rebase``: with those guards there is nothing worth
+replaying, and a rebase can stop half-done in a shared clone — a worse place to
+leave a mailbox than where it started.
+
+**Exit 6, not 4.** "Could not be reached" and "its local history forked" have no
+remedy in common: one belongs to the network or the host, the other is one git
+command in the clone. They shared a code until 2026-12-09, and the reader spent
+the outage looking at the network.
+
 The board, when there is one
 ----------------------------
 

@@ -196,8 +196,14 @@ def _epoch(v):
 # docstring uses. A bare number on a board is a number somebody has to go look
 # up, and the one that matters most -- 4 -- reads as success to anyone who
 # assumes the usual convention that only 1 is failure.
+# 6 is deliberately NOT 4. "Could not be reached" and "its local history
+# forked" have no remedy in common: one is the network's or the host's, the
+# other is one git command in the clone and nobody's but ours. They shared a
+# code until 2026-12-09, when 28 fetches across 11.5 hours reported a mailbox
+# that was reachable throughout as unreachable.
 CODES = {2: "refused", 4: "the mailbox could not be reached",
-         5: "delivered as files, but a session could not be told"}
+         5: "delivered as files, but a session could not be told",
+         6: "the mailbox is readable; its local history needs a hand"}
 
 
 def fetch(fleet, poll_minutes, show=None, now=None):

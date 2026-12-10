@@ -34,7 +34,7 @@ class Base(unittest.TestCase):
         self.nudge_ok = True
         # The third answer `nudge` can give: not typed, and nothing missing.
         self.nudge_informed = False
-        self.pull_ok = (True, "up to date")
+        self.pull_ok = (True, "up to date", 0)
 
     def tearDown(self):
         self.cfg.close()
@@ -183,7 +183,7 @@ class Fetch(Base):
         self.assertIn("QUARANTINED", out)
 
     def test_an_unreachable_mailbox_is_never_no_mail(self):
-        self.pull_ok = (False, "could not reach the mailbox: Network is unreachable")
+        self.pull_ok = (False, "could not reach the mailbox: Network is unreachable", 4)
         code, out = self.run_main("fetch", "--go")
         self.assertEqual(code, 4, out)
         self.assertIn("could not reach", out)
@@ -191,9 +191,188 @@ class Fetch(Base):
         self.assertIn("NOT 'no mail'", out)
 
     def test_send_refuses_when_the_mailbox_is_unreachable(self):
-        self.pull_ok = (False, "could not reach the mailbox: boom")
+        self.pull_ok = (False, "could not reach the mailbox: boom", 4)
         code, out = self.run_main("send", "south/coord", "hello", "--as", "mailtest", "--go")
         self.assertEqual(code, 4, out)
+
+
+
+class AForkedMailboxUsedToDeadlockForever(Base):
+    """Several fleets push to one mailbox, and a fetch is long enough to overlap.
+
+    2026-12-09: another fleet pushed at 21:52, our fetch had begun before that
+    and committed `inbox: north after fetch` on the parent it had read at 21:44.
+    `main` went ahead 1 / behind 1 and `pull --ff-only` refused. It could not
+    heal -- every later fetch rebuilt the same commit on the same stale parent
+    and aborted identically. 28 fires over 11.5 hours, each reported as "the
+    mailbox could not be reached", about a mailbox that was reachable the whole
+    time.
+
+    The losing commit is the one commit in the repository with nothing to lose:
+    `INBOX.md` is derived, rebuilt from the mail files on every fetch. So the
+    repair is to drop it and take the mailbox's history -- but only once it is
+    certain that is ALL the local branch has, which is what these tests are for.
+    """
+    def setUp(self):
+        super().setUp()
+        self.origin = os.path.join(self.cfg.state, "mailbox.git")
+        self.sh("git", "init", "--quiet", "--bare", "-b", "main", self.origin,
+                cwd=self.cfg.state)
+        self.git("init", "--quiet", "-b", "main")
+        self.git("remote", "add", "origin", self.origin)
+        self.commit("seed.md", "seed", "seed")
+        self.git("push", "--quiet", "--set-upstream", "origin", "main")
+        # Another fleet's clone of the same mailbox.
+        self.theirs = os.path.join(self.cfg.state, "theirs")
+        self.sh("git", "clone", "--quiet", self.origin, self.theirs,
+                cwd=self.cfg.state)
+
+    def sh(self, *a, cwd):
+        """NOT `run`: that is `TestCase.run`, and shadowing it makes every test
+        in the class error before it starts."""
+        return subprocess.run(a, cwd=cwd, capture_output=True, text=True)
+
+    def git(self, *a, cwd=None):
+        return self.sh("git", "-c", "user.name=t", "-c", "user.email=t@t",
+                       "-c", "commit.gpgsign=false", *a, cwd=cwd or self.clone)
+
+    def commit(self, rel, text, subject, cwd=None):
+        cwd = cwd or self.clone
+        path = os.path.join(cwd, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text + "\n")
+        self.git("add", "--", rel, cwd=cwd)
+        self.git("commit", "--quiet", "-m", subject, cwd=cwd)
+
+    def they_push(self, rel="mail/south/x.md"):
+        self.commit(rel, "theirs", "mail: south -> north", cwd=self.theirs)
+        self.git("push", "--quiet", cwd=self.theirs)
+
+    def idx(self):
+        return os.path.relpath(self.m.inbox_path("north"), self.clone)
+
+    def fork(self, subject=None, rel=None):
+        """Their push lands; ours commits on the parent it had read."""
+        self.they_push()
+        self.commit(rel or self.idx(), "ours",
+                    subject or self.m.inbox_subject())
+
+    # -- the repair -----------------------------------------------------------
+
+    def test_a_fetch_that_forked_on_the_inbox_repairs_itself(self):
+        self.fork()
+        ok, detail, code = self.m.pull()
+        self.assertTrue(ok, detail)
+        self.assertEqual(code, 0)
+        self.assertIn("repaired", detail)
+        # And it really converged, rather than merely reporting that it had.
+        out = self.git("rev-list", "--count", "@{upstream}..HEAD").stdout.strip()
+        self.assertEqual(out, "0")
+
+    def test_the_other_fleets_message_survives_the_repair(self):
+        """The whole point of taking their history rather than ours."""
+        self.fork()
+        self.m.pull()
+        self.assertTrue(os.path.exists(os.path.join(self.clone, "mail/south/x.md")))
+
+    def test_a_clean_mailbox_is_not_touched(self):
+        """No divergence, no repair: the ordinary path must stay ordinary."""
+        ok, detail, code = self.m.pull()
+        self.assertTrue(ok)
+        self.assertEqual((detail, code), ("up to date", 0))
+
+    # -- what it must refuse to discard ---------------------------------------
+
+    def test_a_local_commit_that_is_not_ours_is_never_discarded(self):
+        """A message written here and not yet pushed is not derived. Losing one
+        is the failure this whole repair would otherwise introduce."""
+        self.fork(subject="mail: north -> south (t9)", rel="mail/north/mine.md")
+        ok, detail, code = self.m.pull()
+        self.assertFalse(ok)
+        self.assertEqual(code, 6)
+        self.assertIn("this one is yours", detail)
+        self.assertTrue(os.path.exists(os.path.join(self.clone, "mail/north/mine.md")))
+
+    def test_a_foreign_subject_is_refused_even_carrying_only_the_index(self):
+        """The subject guard, on its own. The first version of this class could
+        not see that guard: its one `not ours` case also touched a mail file, so
+        the LATER check refused it and the subject check was never exercised --
+        removing the subject check entirely left the suite green.
+
+        Reachable for real: anything that commits the index with a message of
+        its own -- a hand edit, another tool -- is not this fetch's derived
+        commit, and must not be thrown away on the strength of its contents.
+        """
+        self.they_push()
+        self.commit(self.idx(), "edited", "tidy the inbox by hand")
+        ok, detail, code = self.m.pull()
+        self.assertFalse(ok)
+        self.assertEqual(code, 6)
+        self.assertIn("not all this fleet's inbox", detail)
+        self.assertIn("tidy the inbox by hand", detail)
+        out = self.git("log", "--format=%s", "-1").stdout.strip()
+        self.assertEqual(out, "tidy the inbox by hand", "the commit was discarded")
+
+    def test_an_inbox_commit_that_touched_something_else_is_refused(self):
+        """The subject alone is not evidence. What the commit CARRIES decides."""
+        self.they_push()
+        path = os.path.join(self.clone, "mail/north/sneak.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("not derived\n")
+        with open(os.path.join(self.clone, self.idx()), "w") as f:
+            f.write("index\n")
+        self.git("add", "--", "mail/north/sneak.md", self.idx())
+        self.git("commit", "--quiet", "-m", self.m.inbox_subject())
+        ok, detail, code = self.m.pull()
+        self.assertFalse(ok)
+        self.assertEqual(code, 6)
+        self.assertIn("not derived", detail)
+        self.assertTrue(os.path.exists(path))
+
+    def test_uncommitted_work_is_in_the_way_and_says_so(self):
+        """`reset --hard` discards modifications to tracked files, so a dirty
+        tree is a reason to stop rather than something to reset through."""
+        self.fork()
+        with open(os.path.join(self.clone, "seed.md"), "w") as f:
+            f.write("edited by hand\n")
+        ok, detail, code = self.m.pull()
+        self.assertFalse(ok)
+        self.assertEqual(code, 6)
+        self.assertIn("in the way", detail)
+        with open(os.path.join(self.clone, "seed.md")) as f:
+            self.assertIn("edited by hand", f.read())
+
+    # -- which failure it is --------------------------------------------------
+
+    def test_a_diverged_mailbox_does_not_answer_the_unreachable_code(self):
+        """Exit 4 and exit 6 have no remedy in common: one is the network's, the
+        other is one git command here. They shared a code for 11.5 hours and the
+        reader went looking at the network."""
+        self.fork(subject="mail: north -> south (t9)", rel="mail/north/mine.md")
+        self.assertEqual(self.m.pull()[2], 6)
+
+    def test_an_unreachable_mailbox_still_answers_four(self):
+        self.git("remote", "set-url", "origin",
+                 os.path.join(self.cfg.state, "gone.git"))
+        ok, detail, code = self.m.pull()
+        self.assertFalse(ok)
+        self.assertEqual(code, 4)
+        self.assertIn("could not reach", detail)
+
+    def test_the_fetch_says_which_one_it_was(self):
+        """Through `do_fetch`, because the sentence under the error is what a
+        reader acts on, and it used to name the wrong remedy."""
+        self.fork(subject="mail: north -> south (t9)", rel="mail/north/mine.md")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as e:
+                self.m.do_fetch(mock.Mock(go=False, nudge_wait=1))
+        self.assertEqual(e.exception.code, 6)
+        out = buf.getvalue()
+        self.assertIn("NOT unreachable", out)
+        self.assertIn("one git command", out)
 
 
 class Inbox(Base):
@@ -735,7 +914,7 @@ class AnAckClosesTheLoopLocally(Base):
         another fleet when nothing left this machine, and the `needs a human`
         line -- the only thing still saying so -- would be gone."""
         rel = self.stuck()
-        self.pull_ok = (False, "could not reach the mailbox")
+        self.pull_ok = (False, "could not reach the mailbox", 4)
         code, out = self.run_main("ack", "20260918T1200", "read it",
                                   "--as", "mailtest", "--go")
         self.assertEqual(code, 4, out)

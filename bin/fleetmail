@@ -110,15 +110,108 @@ def clone_ready():
         return False, f"could not clone {MAIL['repo']}: {err.splitlines()[-1] if err else rc}"
     return True, f"cloned {MAIL['repo']}"
 
-def pull():
-    """(ok, detail). A failure must never read as 'no mail'."""
-    ok, detail = clone_ready()
-    if not ok:
-        return False, detail
-    rc, _, err = git("pull", "--ff-only", "--quiet")
+def inbox_subject():
+    """The subject of the one commit in this repository with nothing to lose.
+
+    `INBOX.md` is DERIVED: rebuilt from the mail files by `write_inbox` on every
+    fetch. A commit carrying only that file can always be thrown away, because
+    the next fetch writes it again from the same source.
+    """
+    return f"inbox: {MAIL['fleet']} after fetch"
+
+
+def repair_diverged():
+    """(repaired, detail). Discard this fleet's own inbox commits when, and only
+    when, that is the whole of what the local branch has and the mailbox does not.
+
+    Several fleets push to one mailbox, and a fetch takes long enough to overlap
+    another fleet's push. When it does, our `inbox:` commit is written on a parent
+    that is no longer the tip, `main` goes ahead 1 / behind 1, and `pull --ff-only`
+    refuses -- FOREVER. It cannot heal: every later fetch rebuilds the same commit
+    on the same stale parent and aborts the same way. One of these ran 28 identical
+    failures across 11.5 hours on 2026-12-09, and would have run until a human
+    looked.
+
+    Three guards, and all three must hold, because this discards committed history:
+
+    * every local-only commit is THIS fleet's inbox commit, by subject;
+    * those commits touched the inbox index and nothing else;
+    * no tracked file other than the index has uncommitted changes.
+
+    Any one of them failing means something here is not derived, and then the
+    right answer is to stop and say what is in the way. A mailbox that needs one
+    git command from a human is a different problem from a mailbox that cannot be
+    reached, and only this one is the human's to fix.
+
+    `reset --hard` rather than `rebase`: with the guards above there is nothing
+    worth replaying, and a rebase can stop half-done in a shared clone, which is
+    a worse place to leave a mailbox than where it started.
+    """
+    rc, _, err = git("fetch", "--quiet")
     if rc != 0:
         return False, f"could not reach the mailbox: {err.splitlines()[-1] if err else rc}"
-    return True, "up to date"
+    rc, ahead, _ = git("rev-list", "--count", "@{upstream}..HEAD")
+    if rc != 0:
+        return False, "the local branch has no upstream to compare with"
+    if ahead.strip() in ("", "0"):
+        return False, "the local branch is not ahead of the mailbox"
+    rc, subjects, _ = git("log", "--format=%s", "@{upstream}..HEAD")
+    if rc != 0:
+        return False, "could not read the local commits"
+    mine = [x for x in subjects.splitlines() if x.strip()]
+    foreign = [x for x in mine if x.strip() != inbox_subject()]
+    if foreign:
+        return False, (f"the mailbox has moved on and this clone has "
+                       f"{len(mine)} commit(s) it does not, which are not all "
+                       f"this fleet's inbox -- first: {foreign[0][:70]!r}. "
+                       f"Nothing discarded; this one is yours")
+    idx = os.path.relpath(inbox_path(MAIL["fleet"]), MAIL["clone"])
+    rc, names, _ = git("log", "--name-only", "--format=", "@{upstream}..HEAD")
+    if rc != 0:
+        return False, "could not read what the local commits touched"
+    other = sorted({x for x in names.splitlines() if x.strip() and x.strip() != idx})
+    if other:
+        return False, (f"a local inbox commit also touched {other[0]}, which is "
+                       f"not derived -- nothing discarded; this one is yours")
+    rc, dirty, _ = git("status", "--porcelain", "--untracked-files=no")
+    stuck = sorted({x[3:] for x in dirty.splitlines() if x[3:].strip() != idx})
+    if rc == 0 and stuck:
+        return False, (f"uncommitted changes to {stuck[0]} are in the way -- "
+                       f"nothing discarded; this one is yours")
+    rc, _, err = git("reset", "--hard", "--quiet", "@{upstream}")
+    if rc != 0:
+        return False, f"could not take the mailbox's history: {err.splitlines()[-1] if err else rc}"
+    return True, (f"the mailbox had moved on; discarded {len(mine)} local inbox "
+                  f"commit(s) and took its history (INBOX.md is derived and is "
+                  f"rebuilt by this fetch)")
+
+
+def pull():
+    """(ok, detail, exit_code). A failure must never read as 'no mail'.
+
+    Exit 4 is "the mailbox could not be reached" and must keep meaning only that.
+    A diverged local history is reachable, readable, and one git command from
+    fixed -- a completely different remedy -- so it answers 6.
+    """
+    ok, detail = clone_ready()
+    if not ok:
+        return False, detail, 4
+    rc, _, err = git("pull", "--ff-only", "--quiet")
+    if rc == 0:
+        return True, "up to date", 0
+    last = err.splitlines()[-1] if err else str(rc)
+    # The one failure that is not about reach. Matched on git's own words for it;
+    # anything else is still reported as it always was.
+    if "fast-forward" in err or "diverged" in err:
+        repaired, why = repair_diverged()
+        if repaired:
+            rc, _, err2 = git("pull", "--ff-only", "--quiet")
+            if rc == 0:
+                return True, f"repaired: {why}", 0
+            return False, (f"repaired ({why}) but the mailbox still could not be "
+                           f"read: {err2.splitlines()[-1] if err2 else rc}"), 4
+        return False, f"the mailbox needs a hand: {why}", 6
+    return False, f"could not reach the mailbox: {last}", 4
 
 def push(message, paths):
     git("add", "--", *paths)
@@ -487,10 +580,10 @@ def do_announce(a):
                  "coordinator to default to.\n"
                  "  Run fleetsnap, or name the session: --as <session>")
     me = f"{MAIL['fleet']}/{me_session}"
-    ok, detail = pull()
+    ok, detail, code = pull()
     if not ok:
         print(f"\n  {detail}\n")
-        sys.exit(4)
+        sys.exit(code)
 
     known = correspondents()
     others = sorted(k for k in known if k != MAIL["fleet"])
@@ -571,10 +664,10 @@ def do_send(a):
     need_mail()
     me, to = f"{MAIL['fleet']}/{a.as_session}", a.to
     body = a.text.strip()
-    ok, detail = pull()
+    ok, detail, code = pull()
     if not ok:
         print(f"\n  {detail}\n")
-        sys.exit(4)
+        sys.exit(code)
     known = correspondents()
     head = {"from": me, "to": to, "kind": a.kind,
             "thread": a.thread or f"{time.strftime('%Y-%m-%d')}-{slug(body)}"}
@@ -682,10 +775,22 @@ def retry_undelivered(a, seen):
 
 def do_fetch(a):
     need_mail()
-    ok, detail = pull()
+    ok, detail, code = pull()
     if not ok:
-        print(f"\n  {detail}\n  (this is NOT 'no mail': the mailbox could not be read)\n")
-        sys.exit(4)
+        # The parenthesis used to say "the mailbox could not be read" whatever
+        # went wrong. On 2026-12-09 it said that for 11.5 hours about a mailbox
+        # that was reachable the whole time and whose local history had simply
+        # forked, and it sent the reader looking at the network. A remedy line is
+        # worse than none when it names the wrong remedy.
+        why = ("this is NOT 'no mail': the mailbox could not be read" if code == 4
+               else "this is NOT 'no mail', and NOT unreachable: the mailbox is "
+                    "readable and its local history needs one git command")
+        print(f"\n  {detail}\n  ({why})\n")
+        sys.exit(code)
+    # A repair is news. It is the difference between a log line and an outage
+    # nobody sees until a human reads the board.
+    if detail.startswith("repaired:"):
+        print(f"\n  {detail}")
     known = correspondents()
     mine = os.path.join(MAIL["clone"], "mail", MAIL["fleet"])
     seen = delivered()

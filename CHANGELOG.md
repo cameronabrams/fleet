@@ -30,6 +30,33 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Added
+
+- **`fleetmail fetch` repairs a forked mailbox instead of deadlocking on it.**
+  Several fleets push to one mailbox and a fetch is long enough to overlap
+  another's push; when it does, this fleet's `inbox:` commit lands on a parent
+  that is no longer the tip and `pull --ff-only` refuses — permanently, because
+  every later fetch rebuilds the same commit on the same stale parent. One ran
+  28 identical failures across 11.5 hours on 2026-12-09. `INBOX.md` is derived
+  and rebuilt by every fetch, so the fetch now discards its own inbox commits,
+  takes the mailbox's history and says so. Three guards must all hold first:
+  every local-only commit is this fleet's inbox commit by subject, those commits
+  touched the index and nothing else, and no other tracked file is dirty. Any
+  one failing discards nothing and names what is in the way — a message written
+  locally and not yet pushed is not derived, and losing one would be worse than
+  the deadlock.
+
+### Changed
+
+- **`fleetmail` exits 6 when the mailbox is readable and its local history has
+  forked**, where that was exit 4, "the mailbox could not be reached". The two
+  have no remedy in common: one belongs to the network or the host, the other is
+  one git command in the clone and nobody's but ours. The sentence under the
+  error used to say "the mailbox could not be read" whatever went wrong, which
+  is worse than no remedy line when it names the wrong one.
+- **`pull()` returns `(ok, detail, exit_code)`**, where it returned `(ok,
+  detail)`. Internal to `fleetmail`.
+
 ## [0.15.1] - 2026-12-09
 
 ### Added
