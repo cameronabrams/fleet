@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-10
+
 ### Fixed
 
 - **A test read the host's environment instead of stating its own.**
