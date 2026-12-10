@@ -678,6 +678,44 @@ A custom kernel set with ``kernel=`` in ``.wslconfig`` is **not supported**.
 Finding that file means asking Windows for the user's profile. On such a machine
 the board reads pending for as long as the custom kernel runs: wrong, but loudly.
 
+``--json``: the facts, for something that is not a terminal
+-----------------------------------------------------------
+
+``fleetboard --json`` prints one document and exits. It is **not a rendering of
+the board** — no lines, no columns, no padding, no colour. A caller that wants
+the board's words can run the board.
+
+It comes through the same ``gather_facts`` the two views do, and that is the
+point. The views already share one derivation; a serializer that rebuilt the
+inputs its own way would move the disagreement up a level instead of removing
+it. What is a ``?``, what is blank and what is absent is the same answer however
+this board is read.
+
+Three things follow from being a document rather than a screen.
+
+**Every age is a stamp, not a phrase.** ``7m ago`` is computed against the clock
+of whoever wrote it, and a document that travels — to a file, to a page, to
+another machine — outlives the moment its phrasing was true. Two stamps are
+carried and a reader needs both: ``generated``, when the command ran, and
+``cache.at``, when the slow sources behind ``ctx`` and ``work`` were last read.
+A fresh document can hold an hour-old context size, and nothing in the figure
+itself says so.
+
+**Absence keeps its shape.** ``ctx_k`` is ``null`` and never ``0`` for a context
+that was not read; ``parked`` is ``null`` when the configuration could not be
+read and ``[]`` when nothing is parked; ``cache.work_known`` is false when the
+cache predates the field, and then every ``work`` is ``?``. Flattening any of
+those would report a source that failed as a fleet with nothing to say.
+
+**Rendering is left behind.** ``state_color`` and ``ver_color`` are dropped
+rather than emitted and ignored: a colour in a data feed invites someone to
+depend on it.
+
+``--json`` takes ``--refresh``, which means what it always means. It refuses
+``--watch``, ``--view`` and ``--parked``, because a document has no layout and
+does not redraw, and a flag accepted and quietly dropped is how a caller comes
+to believe it did something.
+
 Every column is measured, not assumed
 -------------------------------------
 

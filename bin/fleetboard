@@ -1258,6 +1258,11 @@ def session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt, watchers=None):
             # because the red in this palette is reserved for a source that failed.
             "ver_color": C['yel'] if versions.is_stale(sv, tgt) else C['dim'],
             "ctx": f"{ctx[n]}k" if ctx and n in ctx else "?",
+            # The same fact as `ctx`, unrendered, because a consumer that charts
+            # it should not be parsing a `k` off a display string -- and parsing
+            # one back out is the second derivation. None, never 0: a context
+            # that was not read is not an empty one.
+            "ctx_k": ctx[n] if ctx and n in ctx else None,
             # From `claude agents`, the only source here that knows it. A session
             # it could not report has no cwd to show -- blank, not `?`: `?` is
             # this board's word for a value a source failed to give, and an agent
@@ -1572,6 +1577,93 @@ def work_phrase(f):
     return s
 
 
+def gather_facts(p, a, cache, tgt):
+    """The session facts, assembled from the sources once.
+
+    `draw` and `--json` both come through here, and that is the point. The two
+    views already share one derivation (`session_facts`); a serializer that
+    rebuilt the inputs its own way would put the disagreement one level up
+    instead of removing it. What is a `?`, what is blank and what is absent has
+    to be the same answer however the board is being read.
+    """
+    names = sorted(set(list((a or {}).keys()) + list((p or {}).keys())))
+    raw_jobs = (cache or {}).get("jobs")
+    jobs_known = raw_jobs is not None
+    jobs_by = {}
+    for j in raw_jobs or []:
+        jobs_by.setdefault(j["owner"], []).append(j)
+    return session_facts(names, p, a, (cache or {}).get("ctx"), jobs_by,
+                         jobs_known, tgt, (cache or {}).get("watchers"))
+
+
+# Rendering, not facts: these carry escape codes chosen for a terminal, and a
+# consumer that is not one has no use for them. Dropped from `--json` rather
+# than emitted and ignored, because a colour in a data feed invites someone to
+# depend on it.
+JSON_DROP = ("state_color", "ver_color")
+
+
+def board_json(refresh=False):
+    """The board's facts as one document. The `--json` contract.
+
+    NOT a rendering of the board: no lines, no columns, no padding, no colour.
+    A caller that wants the board's words can run the board.
+
+    EVERY AGE IS A STAMP, not a phrase. `7m ago` is computed against the clock
+    of whoever reads it, and a document that travels -- to a file, to a page, to
+    another machine -- outlives the moment its phrasing was true. Two stamps
+    matter and both are here: `generated`, when this ran, and `cache.at`, when
+    the slow sources behind `ctx` and `work` were last read. They are different
+    numbers and a reader needs both, because a fresh document can carry an hour-
+    old context size and nothing in the figure itself says so.
+    """
+    cache = load_cache() if not refresh else None
+    if refresh or cache is None:
+        cache = refresh_cache()
+    p, a = panes(), agents()
+    tgt = versions.target()[0]
+    facts = gather_facts(p, a, cache, tgt)
+    name, readable = current_fleet()
+    disk, why = version_on_disk()
+    pk = parked()
+    now = time.time()
+    rows = []
+    for st, data, cfg in backup():
+        d = data or {}
+        rows.append({"label": (cfg or {}).get("label"), "state": st,
+                     "archive": d.get("archive"), "age_s": d.get("_age_s"),
+                     "nfiles": d.get("nfiles"),
+                     "deduplicated_bytes": d.get("deduplicated_bytes"),
+                     "error": d.get("error")})
+    return {
+        "schema": 1,
+        "generated": now,
+        # `None` is "this fleet has no name", which is a different thing from
+        # `readable: false`, "the name could not be read". The board paints those
+        # two differently and so must this.
+        "fleet": {"name": name, "readable": readable},
+        "board": {"version": RUNNING_VERSION, "on_disk": disk,
+                  "on_disk_error": why},
+        "versions": {"installed": versions.installed(), "target": tgt},
+        "cache": {"at": (cache or {}).get("at"),
+                  "age_s": (now - cache["at"]) if cache else None,
+                  "jobs_known": (cache or {}).get("jobs") is not None,
+                  "work_known": (cache or {}).get("watchers") is not None},
+        "sessions": [{k: v for k, v in f.items() if k not in JSON_DROP}
+                     for f in facts],
+        # A list when it could be read, null when it could not. `parked`
+        # already answers None for unreadable configuration and an empty map
+        # for a fleet with none parked, and flattening those to `[]` would
+        # report a configuration this could not read as a fleet with nothing
+        # parked.
+        "parked": None if pk is None else sorted(pk),
+        "foreign": [{"session": n, "fleet": f} for n, f in sorted(foreign)],
+        "backups": rows,
+        "notes": [{"text": n["text"], "level": n["level"], "who": n["who"]}
+                  for n in ((cache or {}).get("notes") or [])],
+    }
+
+
 def draw(refresh=False, auto=False, show_parked=False, view=None):
     p, a = panes(), agents()
     cache = load_cache() if not refresh else None
@@ -1763,15 +1855,8 @@ def draw(refresh=False, auto=False, show_parked=False, view=None):
     if status:
         print()
 
-    names = sorted(set(list((a or {}).keys()) + list((p or {}).keys())))
-    raw_jobs = (cache or {}).get("jobs")
-    jobs_known = raw_jobs is not None
-    jobs_by = {}
-    for j in raw_jobs or []:
-        jobs_by.setdefault(j["owner"], []).append(j)
-    ctx = (cache or {}).get("ctx")
-    facts = session_facts(names, p, a, ctx, jobs_by, jobs_known, tgt,
-                          (cache or {}).get("watchers"))
+    facts = gather_facts(p, a, cache, tgt)
+    names = [f["name"] for f in facts]
 
     # The budget, taken HERE: everything above the roster is decided and
     # measurable, and nothing below it is.
@@ -1866,11 +1951,28 @@ def main():
                    help="shorthand for --view full")
     v.add_argument("--compact", dest="view", action="store_const", const="compact",
                    help="shorthand for --view compact")
+    # `--json` is a DOCUMENT, not a view, so it is not in the view group: asking
+    # for compact JSON is a category error and argparse should say so rather than
+    # silently pick one.
+    ap.add_argument("--json", action="store_true",
+                    help="print the board's facts as one JSON document and exit")
     ap.add_argument("--parked", action="store_true",
                     help="also list the parked sessions (counted by default)")
     ap.add_argument("--watch", nargs="?", const=15, type=int, metavar="N",
                     help="redraw every N seconds (default 15)")
     a = ap.parse_args()
+    if a.json:
+        # Rejected rather than ignored. `--watch` asks for a redrawing screen and
+        # `--view` for a layout; neither means anything to a document, and a flag
+        # accepted and quietly dropped is how a caller comes to believe it did
+        # something. `--refresh` DOES mean something here and is honoured.
+        for flag, val in (("--watch", a.watch), ("--view", a.view),
+                          ("--parked", a.parked)):
+            if val:
+                ap.error(f"--json takes no {flag}: it prints one document, not a view")
+        json.dump(board_json(refresh=a.refresh), sys.stdout, indent=2, sort_keys=True)
+        print()
+        return
 
     refresh = a.refresh
     if a.watch is not None:

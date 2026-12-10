@@ -1770,6 +1770,157 @@ class ABackupNobodyConfiguredIsSilence(unittest.TestCase):
 
 
 
+
+class TheJsonDocumentIsFactsNotARendering(unittest.TestCase):
+    """`--json` exists so something other than a terminal can read this board.
+
+    What it must NOT be is a second opinion. The two views already share one
+    derivation; a serializer that rebuilt the inputs its own way would move the
+    disagreement up a level instead of removing it, so both come through
+    `gather_facts`.
+
+    And every age is a STAMP. A phrase like `7m ago` is computed against the
+    clock of whoever reads it, and a document that travels outlives the moment
+    its phrasing was true.
+    """
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+        # Real codes, not blanks: a colour leaking into the document has to be
+        # able to fail this.
+        self.b.C.update({"yel": "\x1b[33m", "dim": "\x1b[2m", "r": "\x1b[0m"})
+        self.addCleanup(self.cfg.close)
+
+    AGENTS = {"alpha": {"status": "idle", "pid": 11, "cwd": "/home/u/a",
+                        "sessionId": "u-a"},
+              "beta": {"status": "busy", "pid": 12, "cwd": "/home/u/b",
+                       "sessionId": "u-b"}}
+
+    def doc(self, cache=None, parked=None, agents=None):
+        agents = self.AGENTS if agents is None else agents
+        panes = {n: {"win": "1", "winname": "w", "pane": "%1",
+                     "quiet": False, "current": False} for n in agents}
+        with mock.patch.object(self.b, "panes", lambda: panes), \
+             mock.patch.object(self.b, "agents", lambda: agents), \
+             mock.patch.object(self.b, "load_cache", lambda: cache), \
+             mock.patch.object(self.b, "refresh_cache", lambda: cache or {"at": 1.0}), \
+             mock.patch.object(self.b, "parked", lambda: parked), \
+             mock.patch.object(self.b, "backup", lambda: []), \
+             mock.patch.object(self.b, "last_activity", lambda cwd, sid: 10.0), \
+             mock.patch.object(self.b.versions, "installed", lambda *a, **k: "2.0.0"), \
+             mock.patch.object(self.b.versions, "target",
+                               lambda *a, **k: ("2.0.0", "/v/2.0.0")), \
+             mock.patch.object(self.b.versions, "of_pid", lambda pid: "2.0.0"):
+            return self.b.board_json()
+
+    FULL = {"at": 100.0, "jobs": [], "watchers": [], "ctx": {"alpha": 21},
+            "notes": []}
+
+    def test_it_carries_no_escape_codes(self):
+        """The palette is live in this test, so a rendering key reaching the
+        document shows up here rather than on somebody's screen."""
+        raw = json.dumps(self.doc(cache=self.FULL))
+        self.assertNotIn("\u001b", raw)
+        self.assertNotIn("\x1b", raw)
+
+    def test_the_colour_keys_are_dropped_not_emitted(self):
+        for sess in self.doc(cache=self.FULL)["sessions"]:
+            self.assertNotIn("state_color", sess)
+            self.assertNotIn("ver_color", sess)
+
+    def test_an_unread_context_is_null_and_not_zero(self):
+        """`beta` has no entry in the cache. A context that was not read is not
+        an empty one, and a chart drawn from 0 would show a session that had
+        just been compacted."""
+        by = {s["name"]: s for s in self.doc(cache=self.FULL)["sessions"]}
+        self.assertEqual((by["alpha"]["ctx"], by["alpha"]["ctx_k"]), ("21k", 21))
+        self.assertEqual((by["beta"]["ctx"], by["beta"]["ctx_k"]), ("?", None))
+
+    def test_the_number_and_its_rendering_come_from_one_place(self):
+        """`ctx_k` is the source and `ctx` is how the board says it. A consumer
+        parsing the `k` back off the string would be the second derivation."""
+        for sess in self.doc(cache=self.FULL)["sessions"]:
+            if sess["ctx_k"] is None:
+                self.assertEqual(sess["ctx"], "?")
+            else:
+                self.assertEqual(sess["ctx"], "%dk" % sess["ctx_k"])
+
+    def test_work_is_unknown_when_the_cache_predates_watchers(self):
+        """The schema-skew rule, carried into the document: a field that was
+        never written must not read as one written false."""
+        old = dict(self.FULL)
+        del old["watchers"]
+        doc = self.doc(cache=old)
+        self.assertFalse(doc["cache"]["work_known"])
+        self.assertEqual({s["work"] for s in doc["sessions"]}, {"?"})
+
+    def test_both_stamps_are_present_and_mean_different_things(self):
+        """A fresh document can carry an hour-old context size, and nothing in
+        the figure itself says so."""
+        doc = self.doc(cache=self.FULL)
+        self.assertEqual(doc["cache"]["at"], 100.0)
+        self.assertGreater(doc["generated"], doc["cache"]["at"])
+        self.assertAlmostEqual(doc["cache"]["age_s"],
+                               doc["generated"] - 100.0, places=3)
+
+    def test_no_age_is_written_as_a_phrase(self):
+        """`7m ago` is true only against the clock that wrote it."""
+        raw = json.dumps(self.doc(cache=self.FULL))
+        self.assertNotIn(" ago", raw)
+
+    def test_unreadable_parked_is_null_and_none_parked_is_empty(self):
+        """Flattening those together would report configuration this could not
+        read as a fleet with nothing parked."""
+        self.assertIsNone(self.doc(cache=self.FULL, parked=None)["parked"])
+        self.assertEqual(self.doc(cache=self.FULL, parked={})["parked"], [])
+
+    def test_the_document_and_the_board_agree_on_every_session(self):
+        """The guard that matters: one derivation, checked at the seam rather
+        than by reading the code."""
+        doc = self.doc(cache=self.FULL)
+        agents = self.AGENTS
+        panes = {n: {"win": "1", "winname": "w", "pane": "%1",
+                     "quiet": False, "current": False} for n in agents}
+        facts = self.b.gather_facts(panes, agents, self.FULL, "2.0.0")
+        self.assertEqual([s["name"] for s in doc["sessions"]],
+                         [f["name"] for f in facts])
+        for s, f in zip(doc["sessions"], facts):
+            for k in ("win", "state", "ctx", "ctx_k", "work", "cwd"):
+                self.assertEqual(s[k], f[k], k)
+
+
+class TheJsonFlagRefusesWhatItCannotMean(unittest.TestCase):
+    """A flag accepted and quietly dropped is how a caller comes to believe it
+    did something."""
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+        self.addCleanup(self.cfg.close)
+
+    def run_main(self, *argv):
+        import sys
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["fleetboard", *argv]), \
+             contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as e:
+                self.b.main()
+        return e.exception.code, err.getvalue()
+
+    def test_json_with_a_view_is_refused(self):
+        code, err = self.run_main("--json", "--compact")
+        self.assertEqual(code, 2)
+        self.assertIn("--view", err)
+
+    def test_json_with_watch_is_refused(self):
+        code, err = self.run_main("--json", "--watch")
+        self.assertEqual(code, 2)
+        self.assertIn("--watch", err)
+
+    def test_json_with_parked_is_refused(self):
+        code, _ = self.run_main("--json", "--parked")
+        self.assertEqual(code, 2)
+
+
 class ABoardMustKnowItIsTheOldThingInTheRoom(unittest.TestCase):
     """`--watch` re-reads the configuration every draw and never re-reads itself.
 

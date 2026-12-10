@@ -30,6 +30,23 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Added
+
+- **`fleetboard --json`** prints the board's facts as one document and exits —
+  for a consumer that is not a terminal. It is not a rendering: no lines, no
+  columns, no colour. It comes through the same `gather_facts` as the two views,
+  so what is a `?`, what is blank and what is absent is one answer however the
+  board is read. Every age is a stamp rather than a phrase, and both of the two
+  that matter are carried: `generated` and `cache.at` — a fresh document can
+  hold an hour-old context size and nothing in the figure says so. `ctx_k` is
+  `null` and never `0` for a context that was not read, `parked` is `null` when
+  the configuration could not be read and `[]` when nothing is parked, and the
+  colour keys are dropped rather than emitted. It refuses `--watch`, `--view`
+  and `--parked`.
+- **`ctx_k` on every session fact**: the context size as a number, beside the
+  `21k` the board prints. One source, two presentations — a consumer that
+  charted it would otherwise be parsing the `k` back off a display string.
+
 ## [0.16.1] - 2026-12-10
 
 ### Fixed
