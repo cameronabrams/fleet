@@ -407,12 +407,30 @@ class EveryFetchRecordsWhatItDid(Base):
                 self.run_main("fetch")
         self.assertEqual([r["code"] for r in self.history()], [1])
 
-    def test_a_shell_run_is_recorded_as_attended(self):
-        """The tests run outside systemd, so this is the hand-run case: it is
-        recorded, and it is marked so it cannot clear the timer's streak."""
-        self.run_main("fetch")
+    def test_a_run_outside_systemd_is_recorded_as_attended(self):
+        """SAYS which environment it expects rather than inheriting the host's.
+
+        The first version of this test asserted "the tests run outside systemd"
+        and read whatever the machine happened to provide. That is true on a
+        workstation and false on CI, whose runner executes each step under
+        systemd and therefore sets INVOCATION_ID -- so the test passed locally,
+        passed with an empty HOME, and failed only on the one host nobody was
+        looking at. The same defect as a test that accepts whichever `claude`
+        binary the host happens to have.
+        """
+        with mock.patch.dict(os.environ):
+            os.environ.pop("INVOCATION_ID", None)
+            self.run_main("fetch")
         self.assertFalse(self.history()[0]["unattended"])
         self.assertEqual(fetchlog.streak(self.history()), (None, None))
+
+    def test_a_run_under_systemd_is_recorded_as_unattended(self):
+        """The other half, stated rather than assumed. Only these runs count
+        toward the streak, so this is the case the board's number is made of."""
+        with mock.patch.dict(os.environ, {"INVOCATION_ID": "deadbeef"}):
+            self.run_main("fetch")
+        self.assertTrue(self.history()[0]["unattended"])
+        self.assertEqual(fetchlog.streak(self.history()), (0, None))
 
 
 class Inbox(Base):

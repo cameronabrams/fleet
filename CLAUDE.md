@@ -43,6 +43,20 @@
   green in both places and red in the only one that runs the suite in place:
   `scripts/release.sh`, which refused the release. A test must say which binary
   it expects rather than inheriting the host's.
+
+  **The host differs in more than `HOME`, and the third way is CI's.** A test
+  that asserted "the tests run outside systemd" was green in place, green with
+  an empty `HOME`, and red on GitHub -- whose runner executes each step under
+  systemd and so sets `INVOCATION_ID`, the variable the test was reading. Both
+  local runs agreed with each other because both inherited the same workstation.
+  Where a test depends on the environment, STATE it:
+
+      with mock.patch.dict(os.environ):
+          os.environ.pop("INVOCATION_ID", None)
+
+  and write the opposite case beside it, so the pair says what the code does
+  rather than what this machine happens to be. The rule is the same one as the
+  `claude` binary above; the variable is just a different one.
 - Read-only by default; anything that changes tmux or launches sessions previews
   unless `--go`. Never answer the folder-trust prompt, in code or by hand.
 - **Try a tool that creates panes or launches sessions on a throwaway tmux

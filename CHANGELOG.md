@@ -30,6 +30,21 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A test read the host's environment instead of stating its own.**
+  `test_a_shell_run_is_recorded_as_attended` asserted that "the tests run
+  outside systemd" and then believed whatever the machine provided. True on a
+  workstation; false on CI, whose runner executes each step under systemd and
+  therefore sets `INVOCATION_ID` -- the one variable the assertion turned on.
+  It was green in place, green with an empty `HOME`, and red on the only host
+  nobody was watching, which is how v0.18.0 reached a pushed tag with no
+  release object behind it. Both halves are now stated explicitly, with and
+  without the variable, and `CLAUDE.md` gains the third way of running the
+  suite. The code was never wrong: a tmux pane on a workstation carries no
+  `INVOCATION_ID`, so a hand-run fetch is recorded as attended as intended.
+
+
 ## [0.18.0] - 2026-12-10
 
 ### Added
