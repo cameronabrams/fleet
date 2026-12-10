@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-10
+
 ### Added
 
 - **`fleetmail` keeps its own fetch-failure history**, in
