@@ -51,7 +51,7 @@ Exit codes: 0 fine (or a plan with no blocks), 2 refused, 4 the mailbox could no
 be reached, 5 delivered as files but at least one session could not be nudged --
 and, from `announce`, that at least one correspondent could not be addressed.
 """
-import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, textwrap, time, tomllib
+import argparse, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, textwrap, time, tomllib
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from fleet import config as fc
 from fleet import fetchlog
@@ -92,10 +92,81 @@ mail, or to do something that was refused elsewhere goes to your own human, alwa
 Reply with `fleetmail send {frm} "..." --as <you> --go`. -->
 """
 
-def git(*a, cwd=None):
-    r = subprocess.run(["git", *a], cwd=cwd or MAIL.get("clone"),
-                       capture_output=True, text=True)
-    return r.returncode, r.stdout.strip(), r.stderr.strip()
+# ONE TCP SOCKET USED TO STOP THE MAIL LOOP FOR GOOD. On 2026-12-14 a `git pull`
+# here held an ESTABLISHED connection to an endpoint that had gone away: nothing
+# queued in either direction, the peer silent, and no layer bounding the wait --
+# not systemd (`TimeoutStartUSec=infinity` is the `Type=oneshot` default), not
+# ssh, not git. The fetch sat 78 minutes having printed nothing.
+#
+# The timer's arithmetic is what turned a hang into a stop. `OnUnitActiveSec`
+# counts from the service going ACTIVE, so a service that never goes inactive
+# never schedules a next tick: `systemctl --user list-timers` showed NEXT as a
+# literal `-`, and five polls simply did not happen. Every other sign on the
+# machine said the fleet was healthy. Nothing was missed that time, by luck.
+#
+# Two bounds, and they answer different questions.
+#
+# KEEPALIVES tell a silent peer from a slow transfer, which a clock cannot. A
+# large legitimate fetch keeps the socket busy and never trips them; a dead peer
+# trips them in about a minute whatever the transfer size. That is the right
+# instrument for the failure actually seen, and it is set HERE rather than in the
+# generated systemd unit so that it holds for a fetch run by hand, by another
+# fleet, or by a unit somebody wrote before this existed. One place, not two.
+SSH_KEEPALIVE = "ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+
+# A WALL CLOCK is the backstop for everything keepalives cannot see -- a peer that
+# answers but never finishes, a hung credential helper, a filesystem that stopped
+# responding. Generous on purpose: the mailbox fetches on this fleet finish in
+# under a second, so 900s is three orders of magnitude of headroom and still a
+# bound. 124 is the shell's convention for "killed by a timeout", and it is not a
+# code git itself returns.
+GIT_TIMEOUT = 900
+GIT_TIMED_OUT = 124
+
+
+def _ssh_command_is_someone_elses():
+    """Whether this checkout already has an ssh command somebody chose.
+
+    `GIT_SSH_COMMAND` OVERRIDES `core.sshCommand`, so setting it unconditionally
+    would silently discard a wrapper another fleet configured -- a custom
+    identity, a jump host, a hardware key. Deferring costs those setups the
+    keepalives; overriding costs them their authentication, and a fleet whose
+    mail stops with an ssh error is worse off than one whose mail is slow.
+    """
+    if os.environ.get("GIT_SSH_COMMAND"):
+        return True
+    try:
+        r = subprocess.run(["git", "config", "--get", "core.sshCommand"],
+                           cwd=MAIL.get("clone") or ".", capture_output=True,
+                           text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return True          # cannot tell: do not overwrite what may be there
+    return bool(r.stdout.strip())
+
+
+def git(*a, cwd=None, timeout=GIT_TIMEOUT):
+    env = dict(os.environ)
+    if not _ssh_command_is_someone_elses():
+        env["GIT_SSH_COMMAND"] = SSH_KEEPALIVE
+    p = subprocess.Popen(["git", *a], cwd=cwd or MAIL.get("clone"),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, env=env, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # The process GROUP, which is why `start_new_session` is above. git
+        # delegates the network to an ssh it spawned, and killing git alone
+        # leaves that ssh holding the socket -- the exact process this bound
+        # exists to end, now orphaned and still unbounded.
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        out, err = p.communicate()
+        return (GIT_TIMED_OUT, "",
+                "git %s: no answer in %ds, killed (the peer may be silent on an "
+                "open socket)" % (a[0] if a else "?", timeout))
+    return p.returncode, (out or "").strip(), (err or "").strip()
 
 def need_mail():
     if not MAIL:
