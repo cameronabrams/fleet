@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-14
+
 ### Fixed
 
 - **"This row clears itself when it exits" -- no row clears itself.** The
