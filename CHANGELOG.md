@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-14
+
 ### Fixed
 
 - **One silent TCP socket stopped the mail loop, and it would not have
