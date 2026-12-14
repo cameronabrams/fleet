@@ -41,6 +41,37 @@ registered process is still alive (same pid and start time, not a zombie), and f
 if nothing is registered for that session and job. ``--local`` changes none of
 that.
 
+Who clears a row
+----------------
+
+**Not the watcher.** A registration cannot be cleared by the process it names: at
+that process's own ``EXIT`` its pid is still alive, which is exactly what
+``--clear`` tests, so an ``EXIT`` trap calling ``fleetregister --clear`` is
+refused with ``3`` and leaves the row behind. A trap like that is a stale
+registration dressed up as a tidy one; log the clear command instead.
+
+Clearing belongs to whoever outlives the watcher, and there are two of those:
+
+.. list-table::
+   :widths: 30 70
+
+   * - cluster job, unmixed ``COMPLETED``
+     - :doc:`fleetwatch` sweeps the row once the watcher is gone. Nobody is asked
+       to do anything, because there is nothing left to decide.
+   * - cluster job, any other ending
+     - **kept on purpose.** ``TIMEOUT``, ``FAILED``, ``CANCELLED``,
+       ``OUT_OF_MEMORY``, ``NODE_FAIL`` or a mixed set are the news, and the row
+       is what keeps the news on the board until a person has read it and run the
+       clear.
+   * - ``--local``
+     - **kept.** No scheduler can say local work succeeded, so the row is the
+       receipt that somebody still has to read a result nothing else can vouch
+       for. :doc:`fleetwatch` prints it with the exact clear command.
+
+A row that is never cleared is not inert. A pid is reused — measured on this
+workstation at full wrap in 8–19 days — so an uncleared registration eventually
+names an unrelated live process, and then reads as a healthy watcher.
+
 Exit codes
 ----------
 

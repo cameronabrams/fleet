@@ -282,7 +282,10 @@ def split_stale(live, by_job, jobs, kinds=None):
 
     A registration is PARTWAY, not stale, when the same PID still watches a job
     that is live: the watcher is working through a set and will exit when the set
-    is done, and the registration goes with it.
+    is done. The registration does NOT go with it -- nothing here clears itself.
+    `sweep_finished` removes the row only once the watcher is gone AND sacct
+    calls the job an unmixed COMPLETED; any other ending keeps it, which is how
+    the news reaches somebody.
 
     Keyed on the pid rather than the session on purpose. Two watchers in one
     session are two watchers; letting a healthy one vouch for a dead-ended one
@@ -1082,9 +1085,11 @@ def main():
                   % (r["session"], r["job"], r["pid"]))
 
     if partway:
-        print("\n   part way through a set (not a fault, and nothing to do): the")
+        print("\n   part way through a set (not a fault, and nothing to do NOW): the")
         print("   watcher has finished one job and is still polling others. The")
-        print("   registration clears itself when the watcher exits.")
+        print("   registration is not removed by the watcher -- once it has exited,")
+        print("   this report sweeps the row if sacct calls the job an unmixed")
+        print("   COMPLETED, and KEEPS it as news if the job ended any other way.")
         for s in partway:
             print("   %s / %s done; pid %s still watches %s" %
                   (s["session"], s["job"], s["pid"], ", ".join(s["still_watching"])))

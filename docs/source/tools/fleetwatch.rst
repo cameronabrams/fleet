@@ -316,8 +316,12 @@ Top-level keys:
    * - ``watchers_partway``
      - ``session`` / ``job`` / ``pid`` / ``still_watching`` — a job that has
        finished whose watcher is the same process as one still polling live jobs.
-       Not a fault, and not actionable: the registration goes when the watcher
-       exits. Separated from ``stale_watchers`` on 2026-10-06, so a caller that
+       Not a fault, and nothing to do *now* — but the registration does not go
+       when the watcher exits. It is swept then only if sacct calls the job an
+       unmixed COMPLETED; any other ending keeps it as news for somebody to
+       clear. Corrected in 0.19.2; it had read the other way since 0.3.0,
+       and until the sweep arrived in 0.9.0 nothing removed the row at all.
+       Separated from ``stale_watchers`` on 2026-10-06, so a caller that
        treats that key as an alarm is not woken by a campaign finishing one job at
        a time.
    * - ``watchers_offcluster``

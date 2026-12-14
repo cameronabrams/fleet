@@ -92,10 +92,35 @@ if [ "${1:-}" = "--clear" ]; then
         [ -e "$g" ] || continue
         [ "$g" = "$f" ] || others=$((others+1))
       done
+      # NO ROW CLEARS ITSELF. This used to tell a set-watcher's owner that the
+      # row would remove itself at the watcher's exit -- false, and accidentally
+      # true for one case out of three: `fleetwatch`
+      # sweeps a registration only when the watcher is gone AND sacct calls the
+      # job an unmixed COMPLETED. A job that TIMEOUTs, FAILs, is CANCELLED or
+      # ends mixed is KEPT on purpose -- the row is how the news stays on the
+      # board -- and so is every --local row, which no scheduler can vouch for.
+      # The sentence was printed at the one moment someone holding a clear
+      # command is being refused, and told them they could walk away: in the two
+      # kept cases, walking away leaves a row nothing will ever remove, and
+      # `fleetregister:152` is why that is not inert -- pid wrap in 8-19 days
+      # makes an uncleared row EVENTUALLY name an unrelated live process, which
+      # then reads as a healthy watcher.
+      #
+      # Both outcomes are named rather than branching on the `work` field,
+      # because an undeclared registration declares NOTHING (see the WORKFIELD
+      # comment below) -- a message that branched would have to read undeclared
+      # as cluster, which is the one default this tool refuses to make.
+      # Found 2026-12-14 from a live EXIT-trap test: the trap called --clear, was
+      # correctly refused (at EXIT the pid is alive by definition), and left the
+      # registration behind.
       if [ "$others" -gt 0 ]; then
         echo "fleetregister: pid $P is still alive and is registered for $others other job(s)." >&2
-        echo "  It is one watcher over a set; this row clears itself when it exits." >&2
-        echo "  Do NOT stop it to clear this -- that forfeits the others. Not clearing $f" >&2
+        echo "  It is one watcher over a set. Do NOT stop it to clear this -- that" >&2
+        echo "  forfeits the others. Nothing clears this row by itself, the watcher" >&2
+        echo "  included: at its own EXIT its pid is still alive, which is this refusal." >&2
+        echo "  fleetwatch sweeps it later ONLY IF the watcher is gone and sacct calls" >&2
+        echo "  the job an unmixed COMPLETED. Any other ending, and every --local row," >&2
+        echo "  is KEPT as news for somebody to clear by hand. Not clearing $f" >&2
       else
         echo "fleetregister: pid $P is still alive -- stop the watcher first; not clearing $f" >&2
       fi

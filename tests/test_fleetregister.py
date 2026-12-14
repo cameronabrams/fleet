@@ -188,7 +188,7 @@ class RefusingAWatcherThatIsMidSet(unittest.TestCase):
         r = self.run_tool("--clear", "sweep", "333333")
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertIn("2 other job(s)", r.stderr)
-        self.assertIn("clears itself when it exits", r.stderr)
+        self.assertIn("Nothing clears this row by itself", r.stderr)
         self.assertIn("Do NOT stop it", r.stderr)
         self.assertNotIn("stop the watcher first", r.stderr)
         self.assertTrue(glob.glob(self.watch + "/sweep-333333-*.json"),
@@ -341,3 +341,125 @@ class CalledWrongIsNotCalledEmpty(unittest.TestCase):
         self.assertIn("--clear <session> <jobid>",
                       self.run_tool("--clear", "alpha").stderr)
         self.assertIn("<session> <jobid> <pid>", self.run_tool("alpha").stderr)
+
+
+class NoRowClearsItself(unittest.TestCase):
+    """The set-watcher refusal used to end "this row clears itself when it
+    exits". No row clears itself. `fleetwatch` sweeps a registration only when
+    the watcher is gone AND sacct calls the job an unmixed COMPLETED; every
+    other ending, and every `--local` row, is KEPT on purpose because the row is
+    how the news stays on the board.
+
+    The sentence was accidentally true for the ordinary cluster case and false
+    for the two that need a person, and it was printed at the one moment someone
+    holding a clear command is being refused -- telling them to walk away from
+    the rows nothing will ever remove. Found 2026-12-14 from a live EXIT-trap
+    test: the trap called `--clear`, was correctly refused, and left the row.
+
+    The refusal and the exit code do not change. Only what it says will happen.
+    """
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.watch = os.path.join(self.cfg.state, "watchers")
+        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def tearDown(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        self.cfg.close()
+
+    def run_tool(self, *args):
+        return subprocess.run([TOOL, *map(str, args)], capture_output=True, text=True,
+                              env=dict(os.environ))
+
+    def refusal(self, *regs, clear):
+        for args in regs:
+            self.assertEqual(self.run_tool(*args, self.proc.pid).returncode, 0)
+        r = self.run_tool("--clear", *clear)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        return r.stderr
+
+    def test_the_watcher_is_named_as_the_one_who_cannot_clear_it(self):
+        """The EXIT trap is the mistake this wording exists to stop, so the
+        refusal says why it cannot work rather than only that it did not."""
+        err = self.refusal(("sweep", "111111"), ("sweep", "222222"),
+                           clear=("sweep", "222222"))
+        self.assertIn("the watcher", err)
+        self.assertIn("EXIT", err)
+        self.assertIn("still alive", err)
+
+    def test_both_endings_are_named_not_just_the_one_that_is_swept(self):
+        """Naming only the swept case is what made the old sentence read as
+        "handled" for the two cases that need a person."""
+        err = self.refusal(("sweep", "111111"), ("sweep", "222222"),
+                           clear=("sweep", "222222"))
+        self.assertIn("COMPLETED", err)
+        self.assertIn("KEPT", err)
+        self.assertIn("by hand", err)
+
+    def test_a_local_set_gets_the_same_truth_and_it_is_the_true_half(self):
+        """A `--local` row is never swept -- no scheduler can say the work
+        succeeded. The refusal must not tell its owner otherwise."""
+        err = self.refusal(("--local", "sweep", "crawl-a"),
+                           ("--local", "sweep", "crawl-b"),
+                           clear=("sweep", "crawl-b"))
+        self.assertIn("--local", err)
+        self.assertIn("KEPT", err)
+        self.assertNotIn("clears itself", err)
+
+    def test_the_lone_watcher_refusal_is_untouched(self):
+        """With no set to forfeit, stopping the watcher IS the way to clear it,
+        and that advice never claimed anything about itself."""
+        self.assertEqual(self.run_tool("solo", "444444", self.proc.pid).returncode, 0)
+        r = self.run_tool("--clear", "solo", "444444")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("stop the watcher first", r.stderr)
+
+    def test_the_registration_still_survives_a_refused_clear(self):
+        """The wording changed; the behavior the EXIT trap ran into did not."""
+        self.refusal(("sweep", "111111"), ("sweep", "222222"),
+                     clear=("sweep", "222222"))
+        self.assertTrue(glob.glob(self.watch + "/sweep-222222-*.json"))
+
+
+class TheClaimIsFalseEverywhere(unittest.TestCase):
+    """It was written in four places: this refusal, `fleetwatch`'s "part way
+    through a set" block, that function's docstring, and the `watchers_partway`
+    row of the json contract. Three of them were found only by grepping for the
+    phrase after the fourth was reported, which is the argument for grepping
+    here instead of trusting the next reader to."""
+
+    PHRASES = ("clears itself when it exits",
+               "registration clears itself",
+               "registration goes when the watcher exits",
+               "the registration goes with it")
+
+    def sources(self):
+        import glob as _g
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for d, pat in ((os.path.join(here, "bin"), "*"),
+                       (os.path.join(here, "docs", "source", "tools"), "*.rst")):
+            for f in sorted(_g.glob(os.path.join(d, pat))):
+                if os.path.isfile(f):
+                    yield f
+
+    def test_no_tool_or_doc_says_a_registration_clears_itself(self):
+        bad = []
+        for f in self.sources():
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            for phrase in self.PHRASES:
+                if phrase in text:
+                    bad.append("%s: %s" % (os.path.basename(f), phrase))
+        self.assertEqual(bad, [], "a registration is cleared by somebody who "
+                                  "outlives the watcher, never by the watcher")
+
+    def test_the_sources_being_scanned_are_really_there(self):
+        """A scan over an empty list passes. Family A of
+        docs/checks-that-reassure.md, and the reason this pair exists."""
+        names = [os.path.basename(f) for f in self.sources()]
+        self.assertIn("fleetregister", names)
+        self.assertIn("fleetwatch", names)
+        self.assertIn("fleetwatch.rst", names)
+

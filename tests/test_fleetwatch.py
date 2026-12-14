@@ -1351,3 +1351,76 @@ class ASettledRegistrationIsSweptRatherThanReported(Base):
         the scheduler answered, so an unreachable cluster must sweep nothing."""
         with self.dir() as d:
             self.assertEqual(self.w.sweep_finished([], watchdir=d), ([], []))
+
+
+class APartwayRowIsNotRemovedByItsWatcher(Base):
+    """The "part way through a set" block told the reader the registration
+    "clears itself when the watcher exits", and `split_stale`'s docstring said
+    the same in other words. Neither is true, and this report is the tool that
+    makes it untrue: `sweep_finished` removes a row only once the watcher is
+    gone AND sacct calls the job an unmixed COMPLETED. A job that TIMEOUTs,
+    FAILs, is CANCELLED or ends mixed is KEPT on purpose, because the row is how
+    the news stays on the board until somebody has read it.
+
+    So the block is right that there is nothing to do NOW and wrong that there
+    will be nothing to do later -- and it is read by the same person
+    `fleetregister` just refused. Found 2026-12-14 beside that refusal.
+    """
+    SQUEUE = ("111111|RUNNING|None|1\n"
+              "--WD--\n"
+              "111111|/scratch/proj-a/run\n"
+              "--END--\n")
+
+    def report(self):
+        live = {"alpha": {"111111", "222222"}}
+        by_job = {("alpha", "111111"): 4242, ("alpha", "222222"): 4242}
+        buf = io.StringIO()
+        with mock.patch.object(self.w, "sh", return_value=self.SQUEUE), \
+             mock.patch.object(self.w, "known_sessions", return_value={"alpha"}), \
+             mock.patch.object(self.w, "watchers", return_value={}), \
+             mock.patch.object(self.w, "registered",
+                               return_value=(live, [], by_job, {})), \
+             mock.patch.object(self.w, "nudge_holes", return_value=NO_HOLES), \
+             mock.patch.object(self.w, "clients", return_value=([], None)), \
+             mock.patch.object(self.w.sys, "argv", ["fleetwatch"]), \
+             contextlib.redirect_stdout(buf):
+            self.w.main()
+        return buf.getvalue()
+
+    def test_the_fixture_really_is_a_partway_row(self):
+        """If the block never printed, every assertion below would pass on an
+        empty string. Family A of docs/checks-that-reassure.md."""
+        self.assertIn("part way through a set", self.report())
+
+    def test_the_block_does_not_claim_the_row_clears_itself(self):
+        out = self.report()
+        self.assertNotIn("clears itself", out)
+        self.assertNotIn("registration goes when", out)
+
+    def test_both_endings_are_named_so_later_is_not_read_as_handled(self):
+        out = self.report()
+        self.assertIn("unmixed\n   COMPLETED", out)
+        self.assertIn("KEEPS it as news", out)
+
+    def test_it_still_says_there_is_nothing_to_do_now(self):
+        """The correction must not turn a quiet row into an alarm: the watcher
+        is healthy and the clear would be refused."""
+        out = self.report()
+        self.assertIn("nothing to do", out)
+        self.assertIn("Do NOT `fleetregister --clear` these", out)
+
+    def test_the_sibling_still_being_watched_is_named(self):
+        self.assertIn("222222 done; pid 4242 still watches 111111", self.report())
+
+    def test_the_json_contract_entry_matches_what_is_printed(self):
+        """Two renderings of one fact, which is the family this repository keeps
+        finding: the rst row said "the registration goes when the watcher exits"
+        while the code swept on COMPLETED alone."""
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "docs", "source", "tools", "fleetwatch.rst"),
+                  encoding="utf-8") as fh:
+            rst = fh.read()
+        i = rst.index("``watchers_partway``")
+        entry = rst[i:rst.index("``watchers_offcluster``", i)]
+        self.assertIn("does not go", entry)
+        self.assertIn("COMPLETED", entry)

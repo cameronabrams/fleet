@@ -30,6 +30,37 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **"This row clears itself when it exits" -- no row clears itself.** The
+  sentence `fleetregister --clear` printed when it refused a set-watcher's row,
+  the "part way through a set" block in `fleetwatch`, that function's docstring,
+  and the `watchers_partway` entry of the json contract all said a registration
+  goes when its watcher exits. What actually removes one is `fleetwatch`'s
+  sweep, and only for a watcher that is gone **and** a job sacct calls an
+  unmixed `COMPLETED`. A job that TIMEOUTs, FAILs, is CANCELLED or ends mixed is
+  KEPT on purpose -- the row is how the news stays on the board -- and so is
+  every `--local` row, which no scheduler can vouch for. So the claim was
+  accidentally true for the ordinary cluster case and false for the two that
+  need a person, and it was printed at the one moment somebody holding a clear
+  command is being refused: told to walk away from exactly the rows nothing will
+  ever remove. An uncleared row is not inert -- a pid wraps in 8-19 days on this
+  hardware, after which the registration names an unrelated live process and
+  reads as a healthy watcher. All four now name both endings and say who clears
+  the row. Behavior and exit codes are unchanged. Found from a live EXIT-trap
+  test: the trap called `--clear`, was correctly refused (at `EXIT` the pid is
+  alive by definition), and left the registration behind.
+
+### Added
+
+- **A test that greps for the claim rather than trusting the next reader.**
+  One of the four was reported; the other three were found by searching for the
+  phrase afterwards. `bin/` and the tool docs are now scanned for it, with a
+  second test asserting the scan has files to scan -- a scan over an empty list
+  passes, which is family A of `docs/checks-that-reassure.md`.
+- **`fleetregister`'s docs gained a "Who clears a row" section**, naming the
+  three cases and why an `EXIT` trap calling `--clear` cannot work.
+
 ## [0.19.1] - 2026-12-14
 
 ### Fixed
