@@ -1749,6 +1749,92 @@ stale_after_h = 26
         self.assertIn("NO ARCHIVE FOR", line)
 
 
+class ZeroPointZeroGBWasEverySmallNumber(unittest.TestCase):
+    """The backup line's job is "did tonight's run store anything".
+
+    It printed `"%.1f GB"`, so an ordinary 41.6 MB incremental, a 400 KB one,
+    and a run that stored NOTHING AT ALL were the same four characters. Measured
+    2026-12-14 on the live board: both nightly repos read `0.0 GB` on a clean
+    night, beside 2,797,654 files and 13.9 TB of source.
+
+    Nothing was wrong on the night that found it. That is the point -- a silent
+    failure would have been printed identically, so there was no morning on
+    which this line could have told anybody.
+    """
+    def setUp(self):
+        # Against a THROWAWAY configuration: `fleetboard` reads one at import,
+        # and a test that lets it find the real `~/.config/fleet` is green here
+        # and an error everywhere else.
+        self.cfg = FakeConfig()
+        self.addCleanup(self.cfg.close)
+        self.b = load_tool("fleetboard")
+
+    def test_a_normal_incremental_is_not_zero(self):
+        self.assertEqual(self.b.size(41641522), "41.6 MB")
+
+    def test_nothing_stored_is_not_a_normal_incremental(self):
+        """The two the old format could not separate, now four characters apart
+        in a way a reader cannot miss."""
+        self.assertEqual(self.b.size(0), "0 bytes")
+        self.assertNotEqual(self.b.size(0), self.b.size(41641522))
+
+    def test_small_is_still_a_number_not_a_rounding(self):
+        self.assertEqual(self.b.size(400_000), "400.0 KB")
+        self.assertEqual(self.b.size(999), "999 bytes")
+
+    def test_large_scales_up_rather_than_growing_digits(self):
+        self.assertEqual(self.b.size(13946634284275), "13.9 TB")
+        self.assertEqual(self.b.size(14396159461), "14.4 GB")
+
+    def test_not_a_number_is_none_so_the_caller_can_say_unknown(self):
+        for bad in (None, "", "lots", {}):
+            self.assertIsNone(self.b.size(bad), bad)
+
+    def test_the_line_says_the_figure_is_NEW_data(self):
+        """41.6 MB beside a 13.9 TB source is a healthy incremental. A reader who
+        takes it for the archive's size reads a good night as a catastrophe."""
+        line = self.b.backup_line("ok", {"archive": "host-1", "nfiles": 2797654,
+                                         "deduplicated_bytes": 41641522,
+                                         "_age_s": 60.0}, {"label": "borg"})
+        self.assertIn("41.6 MB new", line)
+        self.assertNotIn("0.0 GB", line)
+
+
+class AnAbsentFigureIsNotAShorterLine(unittest.TestCase):
+    """Both clauses were printed only when truthy.
+
+    So a backup file with no `nfiles` produced a line that was merely shorter --
+    and a shorter line reads as a fine line. It also put a count of zero in the
+    same place as a count that was never written, which is the one equation this
+    board exists to refuse.
+    """
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.addCleanup(self.cfg.close)
+        self.b = load_tool("fleetboard")
+
+    def line(self, **d):
+        return self.b.backup_line("ok", dict({"archive": "host-1", "_age_s": 60.0}, **d),
+                                  {"label": "borg"})
+
+    def test_a_missing_file_count_says_so(self):
+        self.assertIn("? files", self.line(deduplicated_bytes=41641522))
+
+    def test_a_missing_size_says_so(self):
+        self.assertIn("? new", self.line(nfiles=3))
+
+    def test_an_unusable_file_count_says_so_rather_than_vanishing(self):
+        for bad in (None, "many", {}):
+            self.assertIn("? files", self.line(nfiles=bad), bad)
+
+    def test_zero_files_is_not_the_same_as_no_field(self):
+        self.assertIn("0 files", self.line(nfiles=0))
+        self.assertNotIn("?", self.line(nfiles=0, deduplicated_bytes=1))
+
+    def test_it_is_still_one_row(self):
+        self.assertEqual(self.line().count("\n"), 0)
+
+
 class ABackupNobodyConfiguredIsSilence(unittest.TestCase):
     """Absent configuration is the one absence here that is not a failure.
 

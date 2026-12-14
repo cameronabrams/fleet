@@ -523,7 +523,7 @@ is. The line is printed whether the news is good or not:
 
 .. code-block:: text
 
-   borg: host-2026-10-27T02:30:01, 3,003,147 files, 14.4 GB - 2h ago
+   borg: host-2026-10-27T02:30:01, 3,003,147 files, 41.6 MB new - 2h ago
    borg: NO ARCHIVE FOR 40h -- the last one is host-2026-10-26T02:30:01; last
          run: skipped -- another borg holds the lock
    borg: UNKNOWN -- ~/.local/state/borg/last-archive.json does not exist
@@ -533,12 +533,28 @@ order, each with its own color:
 
 .. code-block:: text
 
-   borg: host-2026-12-03T02:30:00, 2,769,049 files, 0.6 GB - 12h ago
+   borg: host-2026-12-03T02:30:00, 2,769,049 files, 634.3 MB new - 12h ago
    borg-share: NO ARCHIVE FOR 40h -- the last one is host-2026-12-01T15:06:41
 
 One repo going stale never colors another. They fail independently, and a board
 that reported the worse of the two would call the backups broken on a night the
 local repo did exactly what it was asked to.
+
+The size is **what this run stored**, not what the archive holds, and the unit
+scales. It was ``"%.1f GB"``, which made an ordinary 41.6 MB incremental, a
+400 KB one, and a run that stored *nothing at all* the same four characters:
+``0.0 GB``. On 2026-12-14 both of this machine's nightly repos read ``0.0 GB``
+on a perfectly clean night, beside 2,797,654 files and 13.9 TB of source — so
+the line could not have answered the one question it is consulted for, and no
+morning would ever have revealed that. Below a kilobyte the figure is given in
+bytes, so nothing stored arrives as ``0 bytes``: a statement rather than a
+rounding. The word ``new`` is on the line because 41.6 MB beside a 13.9 TB
+source is a healthy night, and a reader who takes the figure for the archive's
+size reads it as a catastrophe.
+
+Both the file count and the size print ``?`` when the producer's file does not
+carry them. They used to be printed only when truthy, so an absent field made
+the line merely *shorter* — and a shorter line reads as a fine line.
 
 **A stanza that appears only on a bad morning cannot be told apart from one that
 is not running** — the defect the kernel line already had, found by a reader going

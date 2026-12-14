@@ -934,13 +934,36 @@ def updates_line(u_state, u_data):
     return None
 
 
-def gb(n):
-    """Bytes as GB, or None. Decimal GB, matching what a disk and a backup report
-    say about themselves."""
+# Decimal, matching what a disk and a backup report say about themselves.
+SCALES = (("TB", 1e12), ("GB", 1e9), ("MB", 1e6), ("KB", 1e3))
+
+
+def size(n):
+    """Bytes at a scale a reader can act on, or None when it is not a number.
+
+    THE UNIT IS NOT FIXED, and that is the whole of this function. It used to be
+    `"%.1f GB"`, and the backup line's job is to answer "did tonight's run store
+    anything" -- which `0.0 GB` cannot do, because an ordinary 41.6 MB
+    incremental, a 400 KB one, and a run that stored NOTHING AT ALL all render
+    identically. Measured 2026-12-14: both of this machine's nightly repos read
+    `0.0 GB` on a clean night, beside 2,797,654 files and 13.9 TB of source.
+
+    Same family as the two counts fixed earlier this week -- a figure that is
+    accurate and cannot express the condition a reader consults it for. The
+    difference here is that nothing was even wrong: the number was right, and a
+    silent failure would have been printed in the same four characters.
+
+    Below a kilobyte the figure is given in bytes rather than `0.0 KB`, so zero
+    arrives as `0 bytes` -- a statement, not a rounding.
+    """
     try:
-        return "%.1f GB" % (float(n) / 1e9)
+        v = float(n)
     except (TypeError, ValueError):
         return None
+    for name, scale in SCALES:
+        if abs(v) >= scale:
+            return "%.1f %s" % (v / scale, name)
+    return "%d bytes" % int(v)
 
 
 def backup_line(b_state, b_data, b_cfg):
@@ -969,12 +992,21 @@ def backup_line(b_state, b_data, b_cfg):
                 f" -- the last one is {oneline(b_data.get('archive'), head) or '?'}"
                 f"{C['r']}{detail}")
     what = [oneline(b_data.get("archive"), "  %s: " % label) or "?"]
-    n = b_data.get("nfiles")
-    if n:
-        what.append("%s files" % f"{int(n):,}")
-    size = gb(b_data.get("deduplicated_bytes"))
-    if size:
-        what.append(size)
+    # ABSENT IS `?`, NEVER A CLAUSE THAT VANISHES. Both of these used to be
+    # printed only when truthy, so a file with no `nfiles` produced a line that
+    # was merely SHORTER -- and a shorter line reads as a fine line. It also put
+    # a count of zero files in the same place as a count that was never written,
+    # which is the one equation this board exists to refuse.
+    try:
+        n = "%s files" % f"{int(b_data['nfiles']):,}"
+    except (KeyError, TypeError, ValueError):
+        n = "? files"
+    what.append(n)
+    # NEW data, said out loud. `deduplicated_bytes` is what this run added, not
+    # what the archive holds -- 41.6 MB beside a 13.9 TB source is a healthy
+    # incremental, and a reader who takes the figure for the archive's size
+    # reads a good night as a catastrophe.
+    what.append("%s new" % (size(b_data.get("deduplicated_bytes")) or "?"))
     return (f"  {C['dim']}{label}: {', '.join(what)} - "
             f"{age(time.time() - b_data['_age_s'])} ago{C['r']}")
 

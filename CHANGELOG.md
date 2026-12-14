@@ -30,6 +30,26 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The backup line printed every small number as `0.0 GB`.** The size was
+  formatted `"%.1f GB"`, and the line's job is to answer "did tonight's run
+  store anything" -- which that format cannot do: an ordinary 41.6 MB
+  incremental, a 400 KB one, and a run that stored *nothing at all* are the same
+  four characters. Measured 2026-12-14, both of this machine's nightly repos
+  read `0.0 GB` on a clean night, beside 2,797,654 files and 13.9 TB of source.
+  Nothing was wrong on the night that found it, and that is the point -- a
+  silent failure would have printed identically, so no morning could ever have
+  revealed it. The unit now scales, and below a kilobyte the figure is given in
+  bytes so that nothing stored arrives as `0 bytes`. The line also says the
+  figure is `new` data rather than the archive's size.
+
+- **An absent file count or size made the backup line shorter rather than
+  unknown.** Both clauses were printed only when truthy, so a producer file
+  missing `nfiles` produced a line that simply lacked it -- and a shorter line
+  reads as a fine line. It also put a count of zero in the same place as a count
+  that was never written. Both now print `?`.
+
 ## [0.19.0] - 2026-12-14
 
 ### Fixed
