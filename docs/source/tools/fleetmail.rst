@@ -425,6 +425,73 @@ not skipped. The service's exit code is left unmasked, so an unreachable mailbox
 an undelivered message (5) shows in ``systemctl --user status``. For the timer to run
 while nobody is logged in, the user manager needs ``loginctl enable-linger``.
 
+Why the unit bounds nothing
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The unit sets **no** ``TimeoutStartSec``, and says so in a comment, because an
+absent setting and a refused one read identically in a file — and after a hang,
+a start timeout is the first thing a reader reaches for.
+
+It must not be added. A healthy fetch has no bounded length: the nudge budget is
+spent **per message**, not per run, and ``nudge()`` gives each subprocess that
+wait plus 600 s of grace. At ``--nudge-wait 600`` one queued message to a busy
+session is 1200 s and three are 3600 s of a fetch working exactly as intended.
+Any constant small enough to catch a hang is small enough to kill those
+deliveries and lose the mail they carried, and the generator cannot know the
+count in advance. The worst case printed in the comment is computed from
+``--nudge-wait`` rather than written down, because a constant stops being true
+the moment somebody passes a different wait.
+
+The bound belongs **per subprocess**, and lives in the tool. ``git()`` sets ssh
+keepalives and a 900 s wall clock; see `A hang is a stopped loop`_. Putting them
+in the unit instead would be a second copy of one fact, and would cover only the
+runs this unit makes — not a fetch run by hand, by another fleet, or by a unit
+written before any of this existed.
+
+A hang is a stopped loop
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+``OnUnitActiveSec`` counts from the service going **active**, not from it
+finishing. So a fetch that can hang does not *delay* the timer, it **stops** it:
+nothing schedules the next tick, ``systemctl --user list-timers`` prints ``NEXT``
+as a literal ``-``, and the mail loop is over.
+
+On 2026-12-14 a ``git pull`` held an ESTABLISHED socket to an endpoint that had
+gone away — nothing queued in either direction, the peer silent — and no layer
+bounded the wait: not systemd (``TimeoutStartUSec=infinity`` is the
+``Type=oneshot`` default), not ssh, not git. The fetch sat 78 minutes having
+printed nothing, and five polls did not happen.
+
+``git()`` now carries two bounds, answering different questions:
+
+.. list-table::
+   :widths: 25 75
+
+   * - ssh keepalives
+     - ``ConnectTimeout=15``, ``ServerAliveInterval=15``,
+       ``ServerAliveCountMax=4``. These tell a **silent peer** from a **slow
+       transfer**, which a clock cannot: a large legitimate fetch keeps the
+       socket busy and never trips them, and a dead peer trips them in about a
+       minute whatever the transfer size.
+   * - a 900 s wall clock
+     - the backstop for what keepalives cannot see — a peer that answers but
+       never finishes, a hung credential helper, a filesystem that stopped
+       responding. It kills the process **group**: git delegates the network to
+       an ssh it spawned, and killing git alone leaves that ssh holding the
+       socket, orphaned and no longer bounded by anything.
+
+A checkout that already has an ssh command somebody chose is **left alone**.
+``GIT_SSH_COMMAND`` overrides ``core.sshCommand``, so setting it unconditionally
+would discard a wrapper another fleet configured — a custom identity, a jump
+host, a hardware key. Deferring costs those setups the keepalives; overriding
+would cost them their authentication, and a fleet whose mail stops with an ssh
+error is worse off than one whose mail is slow.
+
+**The board already had the signal.** :mod:`fleet.mailstat` reads the timer's
+``LastTriggerUSec`` and calls it ``stale`` past ``max(3 × poll_minutes, 30)``
+minutes — 45 minutes at a 15-minute poll, so from 17:03 that day the line said
+so. What was missing was not the detection; it was anybody looking.
+
 ``fleetmail timer`` bakes in the path of **the copy it is run from**, because the
 tool resolves its own directory through ``realpath``. That is what makes a deployed
 checkout work — generate the unit there and the unit points there — and it is the

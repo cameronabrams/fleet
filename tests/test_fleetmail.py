@@ -1,4 +1,4 @@
-import contextlib, io, json, os, subprocess, sys, time, unittest
+import contextlib, io, json, os, re, subprocess, sys, time, unittest
 from unittest import mock
 from fleet import mailstat
 from fleet import fetchlog
@@ -1641,3 +1641,216 @@ class ReadingAThread(Base):
         _, out = self.read("t1")
         self.assertIn(self.m.MAIL["clone"], out)
         self.assertIn("fleetmail fetch", out)
+
+
+class ASilentPeerMustNotStopTheLoop(Base):
+    """A `git pull` here held an ESTABLISHED socket to an endpoint that had gone
+    away -- nothing queued either way, the peer silent -- and no layer bounded
+    the wait: not systemd (`TimeoutStartUSec=infinity` is the `Type=oneshot`
+    default), not ssh, not git. The fetch sat 78 minutes having printed nothing.
+
+    The timer's arithmetic turned the hang into a stop. `OnUnitActiveSec` counts
+    from the service going ACTIVE, so a service that never goes inactive never
+    schedules a next tick: NEXT read as a literal `-` and five polls did not
+    happen, while every other sign on the machine said the fleet was healthy.
+
+    Bounded here rather than in the generated unit, because this is also run by
+    hand, by other fleets, and by units written before the generator existed.
+    Observed 2026-12-14.
+    """
+
+    def env_of(self, **environ):
+        """The environment `git()` would hand to git, without running it."""
+        seen = {}
+
+        class FakePopen:
+            def __init__(_s, argv, **kw):
+                seen["argv"] = argv
+                seen["env"] = kw["env"]
+                seen["new_session"] = kw.get("start_new_session")
+            def communicate(_s, timeout=None):
+                return "", ""
+            returncode = 0
+
+        # Only the `git config` read is stubbed. The environment-variable branch
+        # is left real, because it is the one these tests are about.
+        with mock.patch.dict(os.environ, environ, clear=False), \
+             mock.patch.object(self.m.subprocess, "run") as cfg, \
+             mock.patch.object(self.m.subprocess, "Popen", FakePopen):
+            cfg.return_value = mock.Mock(stdout="")      # nothing configured
+            if "GIT_SSH_COMMAND" not in environ:
+                os.environ.pop("GIT_SSH_COMMAND", None)
+            self.m.git("fetch", "--quiet")
+        return seen
+
+    def test_keepalives_are_set_when_nobody_else_chose_an_ssh_command(self):
+        """A dead peer trips these in about a minute; a large legitimate
+        transfer keeps the socket busy and never trips them at all. That is the
+        distinction a wall clock cannot make."""
+        env = self.env_of()["env"]
+        self.assertIn("ServerAliveInterval=15", env["GIT_SSH_COMMAND"])
+        self.assertIn("ServerAliveCountMax=4", env["GIT_SSH_COMMAND"])
+        self.assertIn("ConnectTimeout=15", env["GIT_SSH_COMMAND"])
+
+    def test_an_ssh_command_already_in_the_environment_is_left_alone(self):
+        """`GIT_SSH_COMMAND` overrides `core.sshCommand`, so writing it over
+        somebody's wrapper costs them their authentication. Slow mail beats no
+        mail."""
+        env = self.env_of(GIT_SSH_COMMAND="ssh -i /keys/special")["env"]
+        self.assertEqual(env["GIT_SSH_COMMAND"], "ssh -i /keys/special")
+
+    def test_a_configured_core_sshcommand_is_left_alone_too(self):
+        """The env var is not the only place somebody can have chosen one, and
+        it is the one that WINS -- so the quiet override is the dangerous case."""
+        with mock.patch.object(self.m.subprocess, "run") as run:
+            run.return_value = mock.Mock(stdout="ssh -J jump\n")
+            self.assertTrue(self.m._ssh_command_is_someone_elses())
+
+    def test_a_config_read_that_fails_defers_rather_than_overrides(self):
+        """Unknown is not absent. A `git config` that cannot answer leaves the
+        setup as it found it, which is the recoverable direction."""
+        with mock.patch.object(self.m.subprocess, "run", side_effect=OSError("no git")):
+            self.assertTrue(self.m._ssh_command_is_someone_elses())
+
+    def test_git_runs_in_its_own_session_so_the_group_can_be_killed(self):
+        self.assertTrue(self.env_of()["new_session"])
+
+
+class AHangIsKilledWithTheSshItSpawned(Base):
+    """The wall clock backs up what keepalives cannot see: a peer that answers
+    but never finishes, a hung credential helper, a filesystem that stopped
+    responding.
+
+    It kills the process GROUP. git delegates the network to an ssh it spawned,
+    so killing git alone leaves that ssh holding the socket -- the exact process
+    the bound exists to end, now orphaned and no longer bounded by anything.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.cfg.state, "fakebin")
+        os.makedirs(self.bin, exist_ok=True)
+        self.childfile = os.path.join(self.cfg.state, "child.pid")
+        fake = os.path.join(self.bin, "git")
+        with open(fake, "w") as f:
+            # TWO DIFFERENT LIFETIMES, and the difference is the whole test.
+            #
+            # The background child stands in for the ssh git spawned, and it must
+            # OUTLIVE the foreground one. The foreground `sleep` is what holds the
+            # inherited stdout and stderr, so on a version that kills only git,
+            # `communicate()` blocks until THAT process ends -- and if both slept
+            # the same length, the ssh stand-in would have aged out by the time
+            # the test looked, and the test would pass by waiting the child out
+            # rather than by killing it. It did exactly that, and reported the
+            # orphan-leaving version as fixed.
+            #
+            # Its output goes to /dev/null for the same reason in reverse: a
+            # child holding the pipes makes every run take the foreground sleep's
+            # full length, fixed or broken.
+            f.write("#!/bin/sh\n"
+                    "# stand in for git delegating the network to an ssh child\n"
+                    "sleep 60 >/dev/null 2>&1 &\n"
+                    "echo $! > \"$CHILDPIDFILE\"\n"
+                    "sleep 5\n")
+        os.chmod(fake, 0o755)
+
+    def run_hung(self, timeout=2):
+        with mock.patch.dict(os.environ,
+                             {"PATH": self.bin + os.pathsep + os.environ["PATH"],
+                              "CHILDPIDFILE": self.childfile,
+                              "GIT_SSH_COMMAND": "ssh"}):
+            return self.m.git("fetch", "--quiet", timeout=timeout)
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
+    def test_the_hang_ends_and_says_so(self):
+        rc, out, err = self.run_hung()
+        self.assertEqual(rc, self.m.GIT_TIMED_OUT)
+        self.assertEqual(out, "")
+        self.assertIn("no answer in 2s", err)
+        self.assertIn("silent", err)
+
+    def test_the_child_holding_the_socket_dies_with_it(self):
+        """The whole point. A test that only checked git's own exit would pass
+        on the version that orphans the ssh."""
+        self.run_hung()
+        with open(self.childfile) as f:
+            child = int(f.read().strip())
+        deadline = time.time() + 5
+        while self.alive(child) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(self.alive(child),
+                         "the ssh git spawned outlived the kill")
+
+    def test_the_timeout_code_is_not_one_git_itself_returns(self):
+        """Callers branch on `rc != 0`; a code git also uses would make a
+        timeout indistinguishable from an ordinary refusal."""
+        self.assertEqual(self.m.GIT_TIMED_OUT, 124)
+        self.assertGreater(self.m.GIT_TIMEOUT, 600)
+
+    def test_a_caller_reads_the_timeout_as_a_failure_with_a_reason(self):
+        """`clone_ready` reports the LAST line of stderr, so a bound that
+        returned an empty reason would surface as a bare number."""
+        with mock.patch.object(self.m, "git",
+                               return_value=(self.m.GIT_TIMED_OUT, "", "git fetch: no answer")):
+            ok, detail = self.m.clone_ready()
+        self.assertFalse(ok)
+        self.assertIn("no answer", detail)
+
+
+class TheGeneratedUnitDoesNotBoundTheFetch(Base):
+    """The unit must carry NO bound on the fetch, and must say so.
+
+    A healthy fetch has no bounded length: `nudge()` spends its budget per
+    MESSAGE, and gives each subprocess the wait plus 600 s of grace. At
+    --nudge-wait 600 that is 1200 s per queued message to a busy session, so a
+    run delivering three of them takes an hour and is working correctly. Any
+    constant small enough to catch a hang is small enough to kill those
+    deliveries, and the generator cannot know the count in advance.
+
+    The bound is per-subprocess and lives in the tool (SSH_KEEPALIVE,
+    GIT_TIMEOUT), where it also holds for a fetch run by hand, by another
+    fleet, or by a unit written before either existed.
+    """
+
+    def directives(self, *argv):
+        """The unit's SETTINGS only. The comments name `TimeoutStartSec` in
+        order to refuse it, so a search over the whole output cannot tell the
+        refusal from the thing refused."""
+        code, out = self.run_main("timer", *argv)
+        self.assertEqual(code, 0, out)
+        return [l for l in out.splitlines()
+                if re.match(r"^[A-Za-z][A-Za-z0-9]*=", l)], out
+
+    def test_the_unit_sets_no_start_timeout(self):
+        lines, _ = self.directives()
+        self.assertEqual([l for l in lines if l.startswith("TimeoutStartSec=")], [], lines)
+
+    def test_the_unit_does_not_set_an_ssh_command(self):
+        """It would override `core.sshCommand` for every fleet that generates a
+        unit -- the case `_ssh_command_is_someone_elses` exists to protect."""
+        lines, _ = self.directives()
+        self.assertEqual([l for l in lines if "GIT_SSH_COMMAND" in l], [], lines)
+
+    def test_it_refuses_out_loud_rather_than_being_silently_absent(self):
+        _, out = self.directives()
+        self.assertIn("NO TimeoutStartSec", out)
+        self.assertIn("PER MESSAGE", out)
+        self.assertIn("GIT_TIMEOUT", out, "it must name where the bound lives")
+
+    def test_the_timer_says_a_hang_stops_it_rather_than_delaying_it(self):
+        _, out = self.directives()
+        self.assertIn("does not DELAY this timer, it STOPS it", out)
+
+    def test_the_worst_case_is_computed_from_the_wait_not_written_down(self):
+        """Prose that is quietly wrong is worse than prose that is absent: a
+        constant stops being true the moment somebody passes a different wait."""
+        _, out = self.directives("--nudge-wait", "900")
+        self.assertIn("--nudge-wait 900", out)
+        self.assertIn("4500s", out)              # 3 * (900 + 600)
+

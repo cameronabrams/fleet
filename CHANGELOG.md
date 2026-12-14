@@ -30,6 +30,51 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **One silent TCP socket stopped the mail loop, and it would not have
+  restarted.** A `git pull` in `fleetmail fetch` held an ESTABLISHED connection
+  to an endpoint that had gone away -- nothing queued in either direction, the
+  peer silent -- and no layer bounded the wait: not systemd
+  (`TimeoutStartUSec=infinity` is the `Type=oneshot` default), not ssh, not git.
+  The fetch sat 78 minutes having printed nothing.
+
+  The timer's arithmetic turned a hang into a stop. `OnUnitActiveSec` counts
+  from the service going ACTIVE, so a service that never goes inactive never
+  schedules a next tick: `systemctl --user list-timers` printed `NEXT` as a
+  literal `-`, and five polls did not happen, while every other sign on the
+  machine said the fleet was healthy. Nothing was missed that time, by luck.
+
+  `git()` now carries two bounds that answer different questions. **ssh
+  keepalives** tell a silent peer from a slow transfer, which a clock cannot: a
+  large legitimate fetch keeps the socket busy and never trips them, and a dead
+  peer trips them in about a minute whatever the transfer size. A **900 s wall
+  clock** backs up what keepalives cannot see, and it kills the process GROUP --
+  git delegates the network to an ssh it spawned, and killing git alone orphans
+  that ssh still holding the socket, which is the one process the bound exists
+  to end.
+
+  Both live in the tool rather than in the generated systemd unit, so they hold
+  for a fetch run by hand, by another fleet, or by a unit written before either
+  existed. A checkout that already has an ssh command somebody chose is left
+  alone: `GIT_SSH_COMMAND` overrides `core.sshCommand`, and deferring costs
+  those setups the keepalives while overriding would cost them their
+  authentication.
+
+### Added
+
+- **The generated systemd unit now refuses `TimeoutStartSec` out loud**, names
+  where the bound does live, and says what `OnUnitActiveSec` does to a service
+  that hangs. An absent setting and a refused one read identically in a file, so
+  the first thing a reader reaches for after a hang is the bound that must not
+  be added: a healthy fetch has no bounded length, because the nudge budget is
+  spent PER MESSAGE and `nudge()` gives each subprocess that wait plus 600 s. At
+  `--nudge-wait 600`, three queued messages to busy sessions is 3600 s of a
+  fetch working exactly as intended, and the generator cannot know the count in
+  advance. The worst case in the comment is computed from `--nudge-wait` rather
+  than written down, because a constant stops being true the moment somebody
+  passes a different wait.
+
 ## [0.19.2] - 2026-12-14
 
 ### Fixed
