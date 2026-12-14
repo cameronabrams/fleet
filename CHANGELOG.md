@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-14
+
 ### Fixed
 
 - **The undelivered-nudge count counted attempts, not messages, and named the
