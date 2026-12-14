@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-14
+
 ### Fixed
 
 - **The backup line printed every small number as `0.0 GB`.** The size was
