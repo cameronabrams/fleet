@@ -975,6 +975,21 @@ Type=oneshot
 # ~/bin nor ~/.local/bin (where claude lives) is on it.
 ExecStart={tool} fetch --go --nudge-wait {nudge_wait}
 {env}
+# There is deliberately NO TimeoutStartSec here, and no bound on the fetch at
+# all. That is not an oversight, and it is the first thing somebody will try to
+# "fix" after a hang -- so: a HEALTHY fetch has no bounded length. The nudge
+# budget is spent PER MESSAGE, not per run, so three queued messages to busy
+# sessions at --nudge-wait {nudge_wait} is {worst}s of a fetch that is working
+# exactly as intended. Any constant small enough to catch a hang is small enough
+# to kill those deliveries and lose the mail they carried, and the generator
+# cannot know the count in advance.
+#
+# The bound belongs per-subprocess, and lives in the tool: see SSH_KEEPALIVE and
+# GIT_TIMEOUT in `fleetmail` itself. Repeating it here would be a second copy of
+# one fact, and it would cover only the runs this unit makes -- not a fetch run
+# by hand, by another fleet, or by a unit somebody wrote before any of this
+# existed.
+
 # A fetch that cannot reach the mailbox exits 4, and one that could not tell a
 # session exits 5. Both are worth seeing in `systemctl --user status`, so they are
 # NOT masked here.
@@ -985,6 +1000,13 @@ Description=fleetmail: fetch every {poll} min for the {fleet} fleet
 
 [Timer]
 OnBootSec=2min
+# Counted from the service going ACTIVE, not from it finishing. So a fetch that
+# can hang does not DELAY this timer, it STOPS it: nothing schedules the next
+# tick, `systemctl --user list-timers` prints NEXT as a literal `-`, and the
+# mail loop is over while every other sign on the machine says the fleet is
+# healthy. Observed 2026-12-14 -- 78 minutes on one silent socket, five polls
+# that never happened. That is what the bounds in the tool are protecting, and
+# it is why they are not optional.
 OnUnitActiveSec={poll}min
 # A tick missed while the machine was off runs once at boot, rather than silently
 # skipping whatever arrived overnight.
@@ -1042,8 +1064,13 @@ def do_timer(a):
     print(f"\n  Two files for ~/.config/systemd/user/ -- {service} and {timer}.")
     print(f"  They must be FILES ON DISK: a transient `systemd-run --user` unit lives in")
     print(f"  /run and is gone after a reboot.\n")
+    # Three is not a guess at the common case; it is the smallest count that
+    # makes the point that one constant cannot serve every run. The grace comes
+    # from `nudge()`, which gives its subprocess the wait plus 600s.
+    worst = 3 * (a.nudge_wait + 600)
     print(UNITS.format(service=service, timer=timer, fleet=MAIL["fleet"], tool=tool,
-                       poll=MAIL["poll_minutes"], nudge_wait=a.nudge_wait, env=env))
+                       poll=MAIL["poll_minutes"], nudge_wait=a.nudge_wait, env=env,
+                       worst=worst))
     print(f"""  Install them (each block above goes in its own file):
 
     systemctl --user daemon-reload
