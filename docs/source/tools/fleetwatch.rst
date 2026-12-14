@@ -351,7 +351,10 @@ Top-level keys:
        caller can say what went. Present and empty on a run that swept nothing.
    * - ``delivery``
      - undelivered-nudge rows; ``silent`` is the one that means a session was never
-       told and no push went out
+       told and no push went out. **One entry is one MESSAGE, not one attempt**,
+       and has been since 0.19.0 — a row carries ``_attempts`` and ``_since``,
+       and ``older`` counts messages. Before that each retry of a line counted
+       separately, which on 2026-12-14 made 8 lost messages read as 75.
    * - ``clients``
      - ``attached`` (who can type into a pane) and ``error``
 
@@ -431,8 +434,8 @@ An old undelivered nudge is history, not a backlog
 The delivery section ends with a count of undelivered nudges older than its
 window::
 
-   (75 undelivered nudge(s) older than 7 days, not shown.
-    29 to 83 days old, 66 of them alpha.
+   (8 undelivered message(s) older than 7 days, not shown.
+    33 to 87 days old, across 3 session(s).
     Nothing retires these -- a nudge this old cannot be delivered
     now -- so the number only grows. It is history, not a backlog.)
 
@@ -459,3 +462,49 @@ by parsing the reason sentence, which would answer the question by guessing.
 A leader is named only when it holds **more than half**. At or below half,
 naming one would assert a pattern the data does not show, so the number of
 distinct sessions is reported instead.
+
+A row is one attempt; a hole is one message
+-------------------------------------------
+
+The count above says **message(s)**, and that word is the second half of the
+same fix. :doc:`fleetmail` re-runs a nudge every fifteen minutes until it lands,
+and every run writes its own retry lines and its own give-up — so one message
+that took six hours to get through left twenty-one give-ups behind it and then
+arrived. Counting rows counted those twenty-one as twenty-one lost messages.
+
+Measured against the live log on 2026-12-14: of 75 rows the report called
+undelivered nudges, **69 were retries of messages that arrived**. The leader
+clause made it worse rather than better — it named a session as holding 66 of
+them, and that session had no hole at all. A wrong number is survivable; a
+number that confidently names the wrong session is the one a reader acts on.
+
+Two rules, and they are separate:
+
+*A give-up whose own line landed later is not a hole.* The retry that finally
+landed is proof about the line in front of you.
+
+*The attempts that remain collapse to the message they were attempts at.* Its
+age is its **first** attempt — when the news was ready and did not arrive — and
+the entry says how many attempts it was.
+
+What makes two rows the same message
+------------------------------------
+
+``(session, job, text)``, with whitespace squashed. ``(session, job)`` is the
+obvious shortcut and it is wrong: for relayed mail ``job`` is the message id and
+the pair happens to be unique, but for a watcher ``job`` is a SLURM job id, and
+a campaign sends several different lines about one job over its life — 31 of
+the live log's 136 pairs carry more than one text. Keying on the pair would make
+the *second* message about a job read as proof the *first* one arrived, which is
+the fail-toward-fine this report refuses everywhere else. It would also have cut
+that 75 to 5 and taken three real holes with it.
+
+So there are three outcomes, not two. A later delivery of the **same** line
+suppresses the row; an ``informed`` record suppresses it; a later delivery of a
+**different** line about the same job only *annotates* it, and the report says
+which it was. A row with no ``text`` yields no key and is never matched to
+another — absence of the field is not evidence of sameness, and standing alone
+is the direction that keeps a real hole visible.
+
+The rule lives in ``fleet/nudgelog.py`` and :doc:`fleetnudge` reads the same
+one, so the clearing tool's dry run offers exactly the rows this report shows.

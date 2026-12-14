@@ -258,12 +258,18 @@ class Delivery(Base):
         self.assertFalse(self.w._reached_phone({"push": "push sent (HTTP 503)"}))
         self.assertTrue(self.w._reached_phone({"push": "push sent (HTTP 200)"}))
 
-    def test_a_later_delivery_annotates_but_does_not_suppress(self):
-        # 2026-09-17: 13:22 lost, 14:44 re-sent and delivered. The lost line still
-        # carried its own message, so it stays listed -- with the later one named.
+    def test_a_later_delivery_of_a_DIFFERENT_line_annotates_but_does_not_suppress(self):
+        # 2026-09-17: 13:22 lost, 14:44 re-sent and delivered. The two texts are
+        # the real ones, and they differ -- which is the whole point. The lost
+        # line carried its own message, so it stays listed, with the later one
+        # named. The fixture used to reuse one text for both rows and so could
+        # not tell this case from the retry case below.
         self.write(self.rec(ago_h=3, outcome="not delivered", reason="corrupt input line",
+                            text="all 8 tasks terminal: 8 COMPLETED;",
                             push="push muted (x exists)"),
-                   self.rec(ago_h=2, outcome="delivered", pane="%1"))
+                   self.rec(ago_h=2, outcome="delivered", pane="%1",
+                            text="job 111111 is terminal: 8/8 COMPLETED "
+                                 "(the 13:22 nudge did not land)"))
         h = self.w.nudge_holes()
         self.assertEqual(len(h["silent"]), 1)
         self.assertTrue(h["silent"][0]["_later"])
@@ -271,6 +277,83 @@ class Delivery(Base):
         self.write(self.rec(ago_h=3, outcome="not delivered", reason="x",
                             push="push muted (x exists)"))
         self.assertIsNone(self.w.nudge_holes()["silent"][0]["_later"])
+
+    # A ROW IS ONE ATTEMPT; A HOLE IS ONE MESSAGE. `fleetmail` re-runs a nudge
+    # every fifteen minutes until it lands, so one line that took six hours to
+    # get through wrote 21 give-ups and then a delivery. This counted the rows.
+    # Live, 2026-12-14: 75 "undelivered nudges", 69 of them retries of messages
+    # that arrived, and the session the line named as holding 66 of them had no
+    # hole at all. The wrong number was survivable; naming the wrong session is
+    # what a reader acts on.
+
+    def test_retries_of_one_line_that_landed_are_not_holes(self):
+        """The live shape: twenty-one give-ups, then it got through."""
+        rows = [self.rec(ago_h=6 - i * 0.25, outcome="not delivered",
+                         reason="alpha is mid-turn", push="push muted (y)")
+                for i in range(21)]
+        rows.append(self.rec(ago_h=0.5, outcome="delivered", pane="%1"))
+        self.write(*rows)
+        h = self.w.nudge_holes()
+        self.assertEqual((h["silent"], h["pushed"], h["older"]), ([], [], 0))
+
+    def test_retries_of_one_line_that_never_landed_count_once(self):
+        """Suppression and collapsing are separate fixes and both are needed:
+        without this, a line still being chased reads as twenty lost messages."""
+        self.write(*[self.rec(ago_h=6 - i * 0.25, outcome="not delivered",
+                              reason="alpha is mid-turn", push="push muted (y)")
+                     for i in range(21)])
+        h = self.w.nudge_holes()
+        self.assertEqual(len(h["silent"]), 1)
+        self.assertEqual(h["silent"][0]["_attempts"], 21)
+
+    def test_a_hole_says_how_many_attempts_it_was(self):
+        self.write(*[self.rec(ago_h=6 - i, outcome="not delivered",
+                              reason="alpha is mid-turn", push="push muted (y)")
+                     for i in range(4)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.w.print_delivery(self.w.nudge_holes())
+        self.assertIn("4 attempts, first", out.getvalue())
+        self.assertIn("all of this one line", out.getvalue())
+
+    def test_the_older_count_is_messages_not_attempts(self):
+        self.write(*[self.rec(ago_h=24 * 30 + i, outcome="not delivered",
+                              reason="x", push="push muted (y)") for i in range(9)])
+        self.assertEqual(self.w.nudge_holes()["older"], 1)
+
+    def test_a_messages_age_is_its_FIRST_attempt(self):
+        """When the news was ready and did not arrive. Dating a message from the
+        last retry instead would make one chased for ten days look ten days
+        younger, and the span is the clause that tells an archive from a
+        backlog -- so it would quietly shrink the only part of the line a reader
+        uses to decide this is old news."""
+        self.write(self.rec(ago_h=24 * 30, outcome="not delivered", reason="x",
+                            push="push muted (y)"),
+                   self.rec(ago_h=24 * 20, outcome="not delivered", reason="x",
+                            push="push muted (y)"))
+        h = self.w.nudge_holes()
+        self.assertEqual((h["older"], h["older_oldest_d"], h["older_newest_d"]),
+                         (1, 30, 30))
+
+    def test_an_older_line_that_landed_later_is_not_counted_at_all(self):
+        """`older` is the count a reader uses to decide whether the quiet window
+        is quiet, and it is the one that cannot go down -- so a row that never
+        should have entered it stays there forever."""
+        self.write(self.rec(ago_h=24 * 30, outcome="not delivered", reason="x",
+                            push="push muted (y)"),
+                   self.rec(ago_h=24 * 29, outcome="delivered", pane="%1"))
+        self.assertEqual(self.w.nudge_holes()["older"], 0)
+
+    def test_a_push_on_any_attempt_means_the_human_was_told(self):
+        """The push is a fallback channel to the human. Once it has gone out, a
+        later retry that could not push does not untell them -- so the bucket is
+        decided over the attempts, not by whichever one happens to be last."""
+        self.write(self.rec(ago_h=3, outcome="not delivered", reason="mid-turn",
+                            push="push sent (HTTP 200)"),
+                   self.rec(ago_h=2, outcome="not delivered", reason="mid-turn",
+                            push="push muted (x exists)"))
+        h = self.w.nudge_holes()
+        self.assertEqual((len(h["pushed"]), h["silent"]), (1, []))
 
     def test_dangling_waiting_only_when_old_enough(self):
         # a retry loop still going logs 'waiting' and is perfectly healthy
@@ -318,10 +401,12 @@ class Delivery(Base):
     def test_the_older_count_says_how_old_its_oldest_is(self):
         """A bare growing number reads as "N things are wrong right now". The
         span is what distinguishes an archive from a backlog, so it is printed."""
+        # Two DISTINCT messages: the span is over messages, so one line chased
+        # for eleven weeks is one entry at its FIRST attempt's age, not two.
         self.write(self.rec(ago_h=24 * 9, outcome="not delivered", reason="x",
-                            push="push muted (y)"),
+                            job="111111", text="the recent one", push="push muted (y)"),
                    self.rec(ago_h=24 * 83, outcome="not delivered", reason="x",
-                            push="push muted (y)"))
+                            job="222222", text="the old one", push="push muted (y)"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.w.print_delivery(self.w.nudge_holes())
@@ -331,8 +416,11 @@ class Delivery(Base):
         """Sixty losses against one stuck session is one story; sixty spread
         across the fleet is a different one. The count alone cannot tell them
         apart, and the difference is the whole of what a reader would act on."""
-        self.write(*([self.rec(ago_h=24 * 20, outcome="not delivered", reason="x",
-                               push="push muted (y)")] * 3),
+        # Three DISTINCT messages, not one line repeated: a hole is a message,
+        # and three retries of one line are one hole.
+        self.write(*[self.rec(ago_h=24 * 20, outcome="not delivered", reason="x",
+                              job="11111%d" % i, text="job %d done" % i,
+                              push="push muted (y)") for i in range(3)],
                    self.rec(ago_h=24 * 20, session="beta", outcome="not delivered",
                             reason="x", push="push muted (y)"))
         out = io.StringIO()

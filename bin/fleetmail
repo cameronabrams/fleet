@@ -57,6 +57,7 @@ from fleet import config as fc
 from fleet import fetchlog
 from fleet import mailstat
 from fleet import nudgeexit
+from fleet import nudgetext
 from fleet import version_flag
 
 CFG = fc.load()
@@ -71,7 +72,7 @@ BIN = os.path.dirname(os.path.realpath(__file__))
 KINDS = ("question", "report", "ack")
 ADDR = re.compile(r"[a-z0-9][a-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_TEXT = 800                            # the fleet's own ceiling, per comms.md
-NUDGE_MAX = 190                           # fleetnudge's own limit is 200
+
 
 # Wording that CLAIMS authority or consent. `kind` alone does not catch this: an
 # `ack` reads as consent already given, which is the laundering shape -- OBSERVED
@@ -752,7 +753,7 @@ def retry_undelivered(a, seen):
         drop = rec.get("drop") or os.path.join(DROPS, f"mail-{os.path.basename(path)}")
         first = body.splitlines()[0] if body else ""
         tail = f"; read drops/{os.path.basename(drop)}"
-        line = first[:max(0, NUDGE_MAX - len(tail))] + tail
+        line = nudgetext.fit(first, tail)
         if not a.go:
             print(f"    would retry nudge {session}: {line[:80]}")
             left += 1
@@ -859,11 +860,13 @@ def _fetch_body(a):
         session = head["to"].split("/", 1)[1]
         drop = os.path.join(DROPS, f"mail-{os.path.basename(path)}")
         first = body.splitlines()[0] if body else ""
-        # The whole path does not fit in a line fleetnudge will accept (its limit is
-        # 200, and a line of 248 was refused on 2026-09-18). The drop's NAME is
-        # enough: the session knows its own drops directory.
+        # The whole path does not fit in a line fleetnudge will accept (a line of
+        # 248 was refused on 2026-09-18). The drop's NAME is enough: the session
+        # knows its own drops directory. `fit` shortens the NEWS and keeps this
+        # tail whole -- a pointer with characters missing leads nowhere, and the
+        # ceiling it fits to is fleetnudge's own rather than a copy of it.
         tail = f"; read drops/{os.path.basename(drop)}"
-        line = first[:max(0, NUDGE_MAX - len(tail))] + tail
+        line = nudgetext.fit(first, tail)
         print(f"  deliver {rel}\n    -> {drop}\n    -> nudge {session}: {line[:100]}")
         if not a.go:
             continue

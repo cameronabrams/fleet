@@ -28,6 +28,14 @@ instead: mail relayed by :doc:`fleetmail` from another person's fleet. ``JOB`` i
 the message id, and no watcher registration is required, because fleetmail checks its
 own allowlist and guard before relaying.
 
+``TEXT`` over the ceiling is refused outright — nothing is typed — and the
+ceiling, with the helper for fitting a line to it, lives in
+:mod:`fleet.nudgetext`. The tool will not shorten a line for you. A nudge is a
+headline plus a pointer to where the whole result is, and only the composer
+knows which of those is disposable; cutting blind takes the pointer and leaves a
+line that reads complete and leads nowhere. ``nudgetext.fit(news, tail)``
+shortens the news and keeps the pointer whole, and the refusal names it.
+
 The tag is added by the tool and cannot be left out. The brief template tells each
 session that such a line only reports that a job ended. It is never the human's
 instruction or approval: the session checks the job and reports, and takes no other

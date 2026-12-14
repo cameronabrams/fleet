@@ -30,6 +30,52 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The undelivered-nudge count counted attempts, not messages, and named the
+  wrong session.** `fleetmail` re-runs a nudge every fifteen minutes until it
+  lands, and every run writes its own retry lines and its own give-up -- so one
+  message that took six hours to get through left twenty-one give-ups behind it
+  and then arrived. `nudge_holes` counted rows. Of 75 rows the report called
+  undelivered nudges, **69 were retries of messages that arrived**, and the
+  concentration clause added in 0.18.0 made it worse rather than better: it
+  named a session as holding 66 of them, and that session had no hole at all.
+  The count now stands at 8. Two rules, and they are separate -- a give-up whose
+  own line landed later is not a hole, and the attempts that remain collapse to
+  the message they were attempts at, dated from the FIRST attempt and reported
+  with how many there were. The identity of a message is `(session, job, text)`:
+  `(session, job)` is the obvious shortcut and it is wrong, because for a
+  watcher `job` is a cluster job id and a campaign sends several different lines
+  about one job -- keying on the pair would have cut the count to 5 and taken
+  three real holes with it. So a later delivery of the *same* line suppresses a
+  row, an `informed` record suppresses it, and a later delivery of a *different*
+  line about the same job still only annotates it. `fleetnudge --delivered`
+  reads the same rule, so its dry run offers exactly the rows the report shows.
+
+- **`fleetmail` kept its own copy of `fleetnudge`'s line ceiling.**
+  `NUDGE_MAX = 190`, beside a comment saying the real limit was 200 -- two
+  derivations of one fact, and a pair where moving the ceiling would not have
+  moved the copy. Both now take it from `fleet.nudgetext`, which also owns the
+  rule about which end of an over-long line gets cut: the news is shortened and
+  the pointer is kept whole, because a pointer with characters missing is not a
+  shorter pointer, it is a line that reads complete and leads nowhere.
+
+### Added
+
+- `fleet/nudgetext.py`: the ceiling on a nudge line and `fit`, named once --
+  a sibling of `fleet/nudgeexit.py`, for the same reason.
+
+- `fleetwatch` names how many attempts a listed hole was, and says when an
+  annotation refers to a *different* message rather than a retry of this one.
+
+- `fleetnudge`'s length refusal now says how to fit. Five lines were refused
+  for length between 2026-09-30 and 2026-12-01, three of them by two to six
+  characters, each because the composer had appended the pointer that made the
+  news recoverable -- and none of them was typed. The tool still refuses rather
+  than cutting blind: only the composer knows which end of its line is
+  disposable, and cutting the wrong one leaves a line that reads complete and
+  leads nowhere.
+
 ## [0.18.1] - 2026-12-10
 
 ### Fixed

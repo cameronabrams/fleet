@@ -59,6 +59,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 from fleet import config as fc
 from fleet import nudgeexit
 from fleet import nudgelog
+from fleet import nudgetext
 from fleet import pending
 from fleet import version_flag
 from fleet.agents import list_agents
@@ -77,7 +78,7 @@ OURS = fc.fleet_name(CFG)   # which fleet this one is; "" before fleetinit has r
 STATE = fc.state_dir(CFG)
 LOG = os.path.join(STATE, "nudges.log")
 LOCKS = os.path.join(STATE, "nudge-locks")
-MAX_TEXT = 200
+MAX_TEXT = nudgetext.MAX_TEXT
 JOB_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+\[\]-]{0,63}")
 CONFIRM_WAIT = 60.0                        # seconds for the typed line to reach the transcript
 
@@ -154,7 +155,17 @@ def static_problems(session, job, text, mail_from=None):
     if not text.strip():
         out.append("TEXT is empty")
     elif len(text) > MAX_TEXT:
-        out.append(f"TEXT is {len(text)} characters; the limit is {MAX_TEXT}")
+        # The refusal SAYS HOW TO FIT, because the composer is the only thing
+        # that knows which end of the line is disposable. This tool cannot
+        # shorten it for you: a nudge is a headline plus a pointer to where the
+        # whole result is, and cutting blind takes the pointer and leaves a line
+        # that reads complete and leads nowhere. Five lines were refused here
+        # between 2026-09-30 and 2026-12-01, three of them by two to six
+        # characters, each time because the composer appended the very pointer
+        # that made the news recoverable. None of them was typed.
+        out.append(f"TEXT is {len(text)} characters; the limit is {MAX_TEXT} "
+                   f"(fleet.nudgetext.fit(news, tail) shortens the news and keeps "
+                   f"the pointer whole)")
     elif any(not c.isprintable() for c in text):
         out.append("TEXT must be one line of printable characters")
     if session not in fc.colors(CFG):

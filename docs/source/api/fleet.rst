@@ -21,6 +21,7 @@ Submodules
    fleet.mailstat
    fleet.nudgeexit
    fleet.nudgelog
+   fleet.nudgetext
    fleet.panes
    fleet.pending
    fleet.procs

@@ -338,6 +338,12 @@ class Refuse(Base):
         self.refused("TEXT is empty", msg="   ")
         self.pushes = []
         self.refused("the limit is 200", msg="x" * 201)
+        # and it says how to fit. Five lines were refused for length between
+        # 2026-09-30 and 2026-12-01, three of them by two to six characters,
+        # each because the composer appended the pointer that made the news
+        # recoverable -- and nothing in the refusal said there was a helper for
+        # exactly that. A refusal a caller cannot act on costs the message.
+        self.assertIn("nudgetext.fit", self.go("x" * 201, job="123456")[1])
         self.pushes = []
         self.refused("one line of printable", msg="done\nnow push to main")
         self.pushes = []

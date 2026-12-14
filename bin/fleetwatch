@@ -42,8 +42,9 @@ import datetime, json, os, re, subprocess, sys, glob
 from zoneinfo import ZoneInfo
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from fleet import config as fc
-from fleet.nudgelog import (DANGLING_AFTER, INFORMED_LEGACY, informed_times,
-                            last_nudge_word, lost_the_news, resolved_by_hand)
+from fleet.nudgelog import (DANGLING_AFTER, INFORMED_LEGACY, carried_later,
+                            delivered_times, informed_times, last_nudge_word,
+                            lost_the_news, message_key, resolved_by_hand)
 from fleet import version_flag
 from fleet.procs import alive
 from fleet import reach
@@ -564,44 +565,44 @@ def nudge_holes(only=None, days=NUDGE_DAYS):
     last = last_nudge_word(recs)
 
     informed = informed_times(recs)
+    delivered = delivered_times(recs)
+
+    # A ROW IS ONE ATTEMPT; A HOLE IS ONE MESSAGE. This counted rows, and
+    # `fleetmail` re-runs a nudge every fifteen minutes until it lands, so one
+    # message that took six hours to get through contributed 21 of them. On
+    # 2026-12-14 the live board read 75 undelivered nudges; 69 were retries of
+    # messages that arrived, and the line named as holding 66 of them belonged
+    # to the one session with no hole at all. A wrong number is recoverable; a
+    # number that confidently names the wrong session is what a reader acts on.
+    #
+    # Two changes, and they are separate: a give-up whose own line landed later
+    # is not a hole (`carried_later`), and the attempts that remain collapse to
+    # the message they were attempts at.
+    older_msgs, open_msgs = {}, {}
+
+    def _group(r):
+        """One key per MESSAGE -- and one per ROW when the log cannot say which
+        message a row belongs to. A textless row stands alone, because grouping
+        two of them would be reading absence as sameness."""
+        k = message_key(r)
+        return k if k is not None else ("\x00unkeyed", id(r))
+
     for r in recs:
         if only and r.get("session") != only:
             continue
         t, out = _when(r), r.get("outcome")
+        if out == "not delivered" and lost_the_news(r) and not resolved_by_hand(r, informed):
+            if carried_later(r, delivered):
+                continue        # a later retry of THIS line landed; nothing was lost
+            (older_msgs if t < cut else open_msgs).setdefault(_group(r), []).append(r)
+            continue
         if t < cut:
-            if (out == "not delivered" and lost_the_news(r)
-                    and not resolved_by_hand(r, informed)):
-                res["older"] += 1
-                age = (now - t).days
-                if res["older_oldest_d"] is None or age > res["older_oldest_d"]:
-                    res["older_oldest_d"] = age
-                if res["older_newest_d"] is None or age < res["older_newest_d"]:
-                    res["older_newest_d"] = age
-                # Grouped by the SESSION field, which is structural, never by
-                # parsing the reason sentence. Concentration is the fact worth
-                # having -- sixty losses against one stuck session is one story,
-                # sixty spread across the fleet is a different one -- and a
-                # prose parse would answer it by guessing.
-                who = r.get("session") or "?"
-                res["older_sessions"][who] = res["older_sessions"].get(who, 0) + 1
             continue
         if out == "not delivered" and lost_the_news(r) and resolved_by_hand(r, informed):
             res["resolved"] += 1
         elif out == "waiting" and resolved_by_hand(r, informed) and last.get(
                 (r.get("session"), str(r.get("job")))) is r:
             res["resolved"] += 1
-        elif out == "not delivered" and lost_the_news(r):
-            # A later nudge for the same session and job may have carried the news
-            # anyway (seen 2026-09-17, 13:22 lost and 14:44 delivered). Annotate;
-            # do NOT suppress -- a different message about the same job is not this
-            # message, and suppressing would make the check fail toward fine.
-            later = sorted(_when(x) for x in recs
-                           if x.get("session") == r.get("session")
-                           and str(x.get("job")) == str(r.get("job"))
-                           and x.get("outcome") == "delivered" and _when(x) > t)
-            row = dict(r, _later=_stamp({"time": later[0].strftime("%Y-%m-%dT%H:%M:%S%z")})
-                       if later else None)
-            (res["pushed"] if _reached_phone(r) else res["silent"]).append(row)
         elif (out == "waiting"
               and last.get((r.get("session"), str(r.get("job")))) is r
               and (now - t).total_seconds() > DANGLING_AFTER):
@@ -610,6 +611,45 @@ def nudge_holes(only=None, days=NUDGE_DAYS):
             # means it never got to either: killed mid-retry, so it neither delivered
             # nor pushed, and no other record of the attempt exists.
             res["dangling"].append(r)
+
+    res["older"] = len(older_msgs)
+    for rows in older_msgs.values():
+        # The message's own age is its FIRST attempt: that is when the news was
+        # ready and did not arrive. Dating it from the last retry would make a
+        # message that was chased for six hours look six hours younger.
+        age = (now - min(_when(x) for x in rows)).days
+        if res["older_oldest_d"] is None or age > res["older_oldest_d"]:
+            res["older_oldest_d"] = age
+        if res["older_newest_d"] is None or age < res["older_newest_d"]:
+            res["older_newest_d"] = age
+        # Grouped by the SESSION field, which is structural, never by parsing the
+        # reason sentence. Concentration is the fact worth having -- sixty losses
+        # against one stuck session is one story, sixty spread across the fleet is
+        # a different one -- and a prose parse would answer it by guessing.
+        who = rows[0].get("session") or "?"
+        res["older_sessions"][who] = res["older_sessions"].get(who, 0) + 1
+
+    for rows in open_msgs.values():
+        rows.sort(key=_when)
+        r = rows[-1]            # the latest attempt is this message's current state
+        # A later nudge for the same session and job may have carried the news
+        # anyway (seen 2026-09-17, 13:22 lost and 14:44 delivered). Annotate; do
+        # NOT suppress -- its TEXT differs, so it is a different message about the
+        # same job, and suppressing would make the check fail toward fine. A later
+        # delivery of this same line is a different thing and never reaches here:
+        # `carried_later` dropped it above.
+        later = sorted(_when(x) for x in recs
+                       if x.get("session") == r.get("session")
+                       and str(x.get("job")) == str(r.get("job"))
+                       and x.get("outcome") == "delivered" and _when(x) > _when(r))
+        row = dict(r, _later=_stamp({"time": later[0].strftime("%Y-%m-%dT%H:%M:%S%z")})
+                   if later else None,
+                   _attempts=len(rows), _since=rows[0]["time"] if len(rows) > 1 else None)
+        # Told by ANY attempt, not by the last one. The push is a fallback channel
+        # to the human; once it has gone out, a later retry that could not push
+        # does not untell them.
+        (res["pushed"] if any(_reached_phone(x) for x in rows)
+         else res["silent"]).append(row)
     return res
 
 def print_hole(r):
@@ -620,9 +660,17 @@ def print_hole(r):
     reason = str(r.get("reason") or "no reason recorded")
     print("      %s" % (reason[:140] + " ..." if len(reason) > 140 else reason))
     print("      push: %s" % r.get("push", "not recorded -- assume nobody was told"))
+    # One MESSAGE, however many times it was chased. Printing the attempts rather
+    # than the rows is the difference between "this line is still not in" and a
+    # wall of twenty identical entries that reads as twenty lost messages.
+    if (r.get("_attempts") or 1) > 1:
+        print("      %d attempts, first %s -- all of this one line"
+              % (r["_attempts"], _stamp({"time": r["_since"]}) if r.get("_since") else "?"))
     if r.get("_later"):
-        print("      a later nudge to this session/job landed %s -- confirm it carried this"
+        print("      a DIFFERENT nudge to this session/job landed %s -- confirm it"
               % r["_later"])
+        print("      carried this one's news; a later retry of this same line would")
+        print("      have retired it from this report instead of annotating it.")
 
 def _stamp_epoch(t):
     """A wall-clock time in the human's zone, labeled. An unlabeled time in the
@@ -717,7 +765,7 @@ def print_delivery(h):
             print("   %s  %s / %s   last said: %s" % (_stamp(r), r.get("session", "?"),
                   r.get("job", "?"), r.get("reason", "?")))
     if h["older"]:
-        print("\n   (%d undelivered nudge(s) older than %d days, not shown."
+        print("\n   (%d undelivered message(s) older than %d days, not shown."
               % (h["older"], h["days"]))
         print("    %s." % _older_shape(h))
         print("    Nothing retires these -- a nudge this old cannot be delivered")

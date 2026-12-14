@@ -2,6 +2,7 @@ import contextlib, io, json, os, subprocess, sys, time, unittest
 from unittest import mock
 from fleet import mailstat
 from fleet import fetchlog
+from fleet import nudgetext
 from tests.support import FakeConfig, load_tool
 
 TOML = """
@@ -126,7 +127,10 @@ class Fetch(Base):
         self.assertEqual(len(self.nudges), 1)
         session, line, frm = self.nudges[0]
         self.assertEqual((session, frm), ("mailtest", "south/coord"))
-        self.assertLessEqual(len(line), self.m.NUDGE_MAX)      # fleetnudge's limit is 200
+        # Measured against the ceiling `fleetnudge` ACTUALLY ENFORCES, not against
+        # this tool's own idea of it. It used to hold a copy, and a test that reads
+        # the copy passes on the day the two stop agreeing.
+        self.assertLessEqual(len(line), nudgetext.MAX_TEXT)
         self.assertIn("read drops/", line)
         self.assertNotIn(self.m.DROPS, line)                   # the path belongs in the file
         drop = os.path.join(self.m.DROPS, "mail-20260918T1200-south-coord-hits.md")

@@ -98,6 +98,73 @@ class AnAssertionThatTheNewsArrived(unittest.TestCase):
         self.assertEqual(nudgelog.open_trouble([bad, ok]), [bad])
 
 
+class ARetryThatFinallyLandsIsNotAHole(unittest.TestCase):
+    """A row is one ATTEMPT; a hole is one MESSAGE.
+
+    `fleetmail` re-runs a nudge every fifteen minutes until it lands, and each
+    run writes its own give-up. On 2026-12-14 the live log held 75 rows that
+    read as undelivered nudges and 69 of them were retries of messages that
+    arrived -- one line chased for six hours left 21 give-ups and one delivery.
+
+    The identity of a message is (session, job, text), and the text is the part
+    that was missing. `job` is a message id for relayed mail but a SLURM job id
+    for a watcher, and a campaign sends several different lines about one job:
+    31 of the live log's 136 (session, job) pairs carry more than one text.
+    Keying on the pair alone would have cut that 75 to 5 and taken three real
+    holes with it, the 2026-09-17 one this module's comments cite included.
+    """
+    def test_a_give_up_whose_own_line_landed_later_is_not_open(self):
+        bad = at(60, outcome="not delivered", reason="mid-turn", text="job 111 done")
+        ok = at(30, outcome="delivered", text="job 111 done")
+        self.assertEqual(nudgelog.open_trouble([bad, ok]), [])
+
+    def test_every_retry_of_that_line_goes_with_it(self):
+        """Not just the last one. Twenty-one give-ups for one message that
+        arrived is twenty-one rows a clearing tool would otherwise offer."""
+        rows = [at(400 - 10 * i, outcome="not delivered", reason="mid-turn",
+                   text="job 111 done") for i in range(21)]
+        rows.append(at(30, outcome="delivered", text="job 111 done"))
+        self.assertEqual(nudgelog.open_trouble(rows), [])
+
+    def test_a_delivery_of_a_DIFFERENT_line_about_the_same_job_clears_nothing(self):
+        """The case this module already refused to get wrong, now pinned by the
+        field that distinguishes it. A second message about a job is not the
+        first one arriving, and reading it as proof fails toward fine."""
+        bad = at(60, outcome="not delivered", reason="mid-turn",
+                 text="all 8 tasks terminal: 8 COMPLETED;")
+        ok = at(30, outcome="delivered",
+                text="job 111 is terminal: 8/8 COMPLETED (the 13:22 nudge did not land)")
+        self.assertEqual(nudgelog.open_trouble([bad, ok]), [bad])
+
+    def test_a_delivery_BEFORE_the_give_up_clears_nothing(self):
+        """Same shape as `informed`: a success recorded before the failure says
+        nothing about it, and reading it as cover would silence the hole that
+        comes after every delivery forever."""
+        ok = at(90, outcome="delivered", text="job 111 done")
+        bad = at(60, outcome="not delivered", reason="mid-turn", text="job 111 done")
+        self.assertEqual(nudgelog.open_trouble([ok, bad]), [bad])
+
+    def test_the_same_line_to_another_session_clears_nothing(self):
+        bad = at(60, outcome="not delivered", reason="mid-turn", text="job 111 done")
+        ok = at(30, outcome="delivered", text="job 111 done", session="beta")
+        self.assertEqual(nudgelog.open_trouble([bad, ok]), [bad])
+
+    def test_whitespace_is_not_a_different_message(self):
+        bad = at(60, outcome="not delivered", reason="mid-turn", text="job 111  done")
+        ok = at(30, outcome="delivered", text="job 111 done")
+        self.assertEqual(nudgelog.open_trouble([bad, ok]), [])
+
+    def test_a_row_with_no_text_is_never_the_same_message_as_another(self):
+        """Absence is not sameness. Two rows the log cannot identify must not be
+        matched to each other -- that would read an empty field as a fact, and
+        in the direction that hides a hole."""
+        self.assertIsNone(nudgelog.message_key(at(60, outcome="delivered")))
+        self.assertIsNone(nudgelog.message_key(at(60, outcome="delivered", text="  ")))
+        bad = at(60, outcome="not delivered", reason="mid-turn")
+        ok = at(30, outcome="delivered")
+        self.assertEqual(nudgelog.open_trouble([bad, ok]), [bad])
+
+
 class ReadingTheLog(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
