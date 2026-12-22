@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-22
+
 ### Fixed
 
 - **`fleetwatch` undercounted a PENDING array job's tasks.** The counting
