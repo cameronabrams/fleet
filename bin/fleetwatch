@@ -119,7 +119,18 @@ def live_jobs():
     # mode of its own -- `2>&1` means its complaint is just more text to record,
     # and it sits before `--END--` so a cluster that cannot run it still produces
     # the marker that says the query worked.
-    remote = ("squeue -u __USER__ -h -o '%F|%T|%r' | sort | uniq -c | "
+    # `-r` on the COUNTING squeue, and only there. Without it SLURM collapses a
+    # contiguous, not-yet-started array range onto one line (`7001_[0-3]`), which
+    # the `uniq -c` below then counts as ONE task. Started tasks, and pending ones
+    # whose range is no longer contiguous, are already printed one per line and
+    # have always counted correctly -- so the query was right on most rows and
+    # wrong on the rows that had not started yet, which is why it survived from
+    # the first version. `%F` still yields the array PARENT id under `-r`, so the
+    # grouping key does not move; only the count does. The second squeue below
+    # takes `-o '%F' | sort -u` and cannot be affected either way.
+    # Measured on the cluster 2026-12-22: a PENDING [0-3] array reported 1 task
+    # and the board understated the queue by three tasks of four.
+    remote = ("squeue -u __USER__ -h -r -o '%F|%T|%r' | sort | uniq -c | "
              "awk '{print $2\"|\"$1}'; echo '--WD--'; "
              "for j in $(squeue -u __USER__ -h -o '%F' | sort -u); do "
              "printf '%s|%s\\n' \"$j\" \"$(sacct -j $j -X -n -P --format=WorkDir%%80 2>/dev/null | head -1)\"; done; "

@@ -30,6 +30,37 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fleetwatch` undercounted a PENDING array job's tasks.** The counting
+  `squeue` ran without `-r`, and SLURM collapses a contiguous, not-yet-started
+  array range onto ONE line (`7001_[0-3]`) -- which the `sort | uniq -c` behind
+  it then counted as a single task. A four-task pending array reported 1. Started
+  tasks, and pending ones whose range is no longer contiguous, are printed one
+  per line and have always counted correctly, so the query was right on most rows
+  and wrong only on rows that had not started yet; that is why it survived from
+  the first version of the query. `%F` still yields the array parent id under
+  `-r`, so the grouping key does not move and only the count changes. The second
+  `squeue`, which takes `-o '%F' | sort -u`, is unaffected either way. Measured
+  on the cluster 2026-12-22, where the board understated the live queue by six
+  tasks across two jobs. Found by one session re-arming its watchers and
+  independently verified by two more.
+
+  **This is a minor bump rather than a patch**, because `tasks` is in the
+  documented `--json` contract and a reader quoting "how much is in flight" needs
+  a version boundary to say which figure they meant.
+
+### Added
+
+- A guard that models SLURM rather than replaying a fixture: the stand-in answers
+  with a collapsed range when the command lacks `-r` and an expanded one when it
+  does not, because the defect lives in the COMMAND and not in the parser. A
+  fixture of already-expanded text passes before and after the flag goes in. The
+  queue in the guard holds a collapsed range beside an already-expanded one, so
+  the row that was always right is in the test next to the row that was not, and
+  a fifth check asserts the stand-in can still collapse at all.
+
+
 ## [0.19.3] - 2026-12-14
 
 ### Fixed

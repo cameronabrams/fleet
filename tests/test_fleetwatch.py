@@ -64,6 +64,72 @@ class LiveJobs(Base):
         self.assertEqual(self.w.final_states(set()), {})
 
 
+class APendingArrayIsCountedTaskByTask(Base):
+    """SLURM collapses a contiguous, not-yet-started array range onto ONE line.
+
+    `squeue -h -o '%F|%T|%r'` prints `7001_[0-3]` as a single row, so the
+    `sort | uniq -c` that follows counts it as one task instead of four. Started
+    tasks, and pending ones whose range is no longer contiguous, are printed one
+    per line and have always counted correctly -- which is why this survived from
+    the first version of the query: it is right on most rows.
+
+    The stand-in below behaves like SLURM rather than replaying a fixture,
+    because the difference lives in the COMMAND, not in the parser. A fixture of
+    already-expanded text passes before and after the flag goes in, and says
+    nothing. Measured on the cluster 2026-12-22, reported by two other sessions.
+    """
+
+    # One collapsed 4-task range and one expanded 3-task range, in one queue.
+    COLLAPSED = "7001|PENDING|Dependency|1"
+    EXPANDED = "7001|PENDING|Dependency|4"
+    CONTROL = "7002|PENDING|Dependency|3"
+    TAIL = ("--WD--\n"
+            "7001|/scratch/proj-a-sweep/ex17\n"
+            "7002|/scratch/proj-a-sweep/ex18\n"
+            "--RES--\n--END--\n")
+
+    def slurm(self, *args):
+        """Answer the way squeue would, given the command actually sent."""
+        remote = args[-1]
+        counting = re.match(r"^squeue(.*?) \| sort", remote)
+        self.assertIsNotNone(counting, "the counting squeue is no longer first")
+        expanded = " -r " in counting.group(1) + " "
+        head = self.EXPANDED if expanded else self.COLLAPSED
+        return head + "\n" + self.CONTROL + "\n" + self.TAIL
+
+    def jobs(self):
+        with mock.patch.object(self.w, "sh", side_effect=self.slurm):
+            j, ok, _res = self.w.live_jobs()
+        self.assertTrue(ok)
+        return j
+
+    def test_every_task_of_a_collapsed_range_is_counted(self):
+        self.assertEqual(self.jobs()["7001"]["tasks"], 4)
+
+    def test_the_states_agree_with_the_count(self):
+        self.assertEqual(self.jobs()["7001"]["states"], {"PENDING": 4})
+
+    def test_an_already_expanded_range_is_unchanged(self):
+        """The control, and the reason nobody noticed: this row was always right."""
+        self.assertEqual(self.jobs()["7002"]["tasks"], 3)
+
+    def test_the_stand_in_really_collapses_without_the_flag(self):
+        """A stand-in that expands either way makes the test above vacuous.
+
+        Family A of docs/checks-that-reassure.md: the check must be able to fail.
+        """
+        plain = self.slurm("ssh", "h", "squeue -u u -h -o '%F|%T|%r' | sort | uniq -c")
+        self.assertIn(self.COLLAPSED, plain)
+        self.assertNotIn(self.EXPANDED, plain)
+
+    def test_the_workdir_query_is_unaffected(self):
+        """The second squeue takes `-o '%F' | sort -u`, so `-r` cannot move it.
+
+        Its job ids, and the owner derived from them, must survive the change.
+        """
+        self.assertEqual(self.jobs()["7001"]["owner"], "alpha-runs")
+
+
 def starttime(pid):
     raw = open(f"/proc/{pid}/stat").read()
     return raw[raw.rindex(")") + 2:].split()[19]
