@@ -72,6 +72,35 @@ A row that is never cleared is not inert. A pid is reused — measured on this
 workstation at full wrap in 8–19 days — so an uncleared registration eventually
 names an unrelated live process, and then reads as a healthy watcher.
 
+What a job key is
+-----------------
+
+A key is 1–64 characters, starts with a letter or digit, and holds only letters,
+digits and ``_ . : + [ ] -``. It may be a cluster job id (``123456``), an array
+task (``123456_7``), or a ``--local`` label (``nightly-build``) — deliberately
+wider than any one site's job-id syntax, because it is a character class and a
+length rather than a grammar. Anything else is refused with ``2``.
+
+**The refusal is here because the registration is a credential spent later.**
+:doc:`fleetnudge` has always refused a key its own pattern does not match, and
+this tool used to accept any string at all — so a key with a comma in it, meant
+as one row for a set of jobs, wrote a registration file, read on the board as a
+healthy watcher, and refused *every* nudge it would ever carry. The reason was
+fixed at the moment of registration; the news that hit it arrived hours later.
+It happened twice with the same key, on 2026-12-21 and 2026-12-22, and both
+times it was found by a coordinator reading the board rather than by the session
+whose result was lost — whose watcher had been alive and polling correctly the
+whole time.
+
+One row per job, and one ``fleetregister`` call each. A watcher over a set is
+several rows sharing a pid, which is a shape this tool already understands: see
+*Who clears a row* above.
+
+``--clear`` does **not** check the key. The rows that most need clearing are the
+ones written before this check existed, and clearing one is the remedy a reader
+is pointed at; a validator on the remedy would strand exactly the rows it was
+added to clean up.
+
 Exit codes
 ----------
 
@@ -84,8 +113,9 @@ Exit codes
      - **nothing happened, and that is a fact about the registry**: no
        registration matched the clear, or the pid being registered is not running
    * - ``2``
-     - **the call could not run at all**: a usage error, or a state directory that
-       could not be resolved from ``fleet.toml``
+     - **the call could not run at all**: a usage error, a job key
+       :doc:`fleetnudge` could never deliver to, or a state directory that could
+       not be resolved from ``fleet.toml``
    * - ``3``
      - a partial clear — something was skipped because its watcher is still live
 

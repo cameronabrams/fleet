@@ -932,3 +932,50 @@ class RecordingThatTheNewsArrivedAnotherWay(Base):
         self.assertTrue(nudgelog.open_trouble(recs, "alpha", "123456"))
         self.deliver("it told me directly", go=True)
         self.assertEqual(nudgelog.open_trouble(self.log(), "alpha", "123456"), [])
+
+
+class ThePatternHasOneHome(Base):
+    """The job-key pattern is `fleet.jobkey`'s, and no tool keeps a copy.
+
+    `fleetnudge` held the only definition and `fleetregister` held none, so the
+    two tools disagreed about what a job key is without any duplicated text for
+    a grep to find. The guard below is therefore an identity check and a scan
+    for a SECOND literal class -- the second would be the ordinary form of this
+    family, and the first is the form it actually took.
+    """
+
+    def test_fleetnudge_matches_the_shared_pattern(self):
+        """Equality, not identity -- and `assertIs` here would REASSURE.
+
+        `re.compile` consults `re._cache` and returns the SAME object for an
+        identical pattern string, so a tool that compiles its own copy of the
+        text passes an `is` check against the shared one. Measured: two separate
+        `re.compile` calls on one pattern are the same object. The first version
+        of this test asserted identity, went green, and was green again with a
+        hand-rolled copy restored in `bin/fleetnudge` -- it would have permitted
+        exactly the arrangement it was written to forbid. The scan below is what
+        actually catches a second copy; this check catches the pattern DRIFTING.
+        """
+        from fleet import jobkey
+        self.assertEqual(self.n.JOB_RE.pattern, jobkey.PATTERN)
+
+    def tools(self):
+        d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
+        return [os.path.join(d, f) for f in sorted(os.listdir(d))
+                if os.path.isfile(os.path.join(d, f))]
+
+    def test_no_tool_carries_its_own_copy_of_the_class(self):
+        """`bin/fleetwatch` builds a DIFFERENT pattern from the site's
+        `job_id_re`, for pulling ids out of a command line. That one is meant to
+        be site-configurable and is not what this scan is looking for."""
+        hits = [p for p in self.tools()
+                if "A-Za-z0-9_.:+" in open(p, encoding="utf-8", errors="replace").read()]
+        self.assertEqual(hits, [], "a second copy of the job-key class")
+
+    def test_the_scan_is_really_reading_the_tools(self):
+        """A scan over an empty list passes. Family A of
+        docs/checks-that-reassure.md, and the reason this pair exists."""
+        names = [os.path.basename(p) for p in self.tools()]
+        self.assertIn("fleetnudge", names)
+        self.assertIn("fleetregister", names)
+        self.assertGreater(len(names), 5)

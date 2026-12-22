@@ -463,3 +463,102 @@ class TheClaimIsFalseEverywhere(unittest.TestCase):
         self.assertIn("fleetwatch", names)
         self.assertIn("fleetwatch.rst", names)
 
+
+class AKeyNudgeCanNeverDeliverTo(unittest.TestCase):
+    """`fleetregister` used to accept any string as a job key.
+
+    `fleetnudge` has always refused a key its own pattern does not match, and the
+    refusal is fixed at REGISTRATION time -- so a key with a comma in it wrote a
+    registration file, read on the board as a healthy watcher, and refused every
+    nudge it would ever carry. The watcher polled correctly the whole time and
+    the session it was watching for learned nothing until somebody read the board.
+
+    Twice with the same key, 2026-12-21 and 2026-12-22. The first reading was
+    `*** NOBODY ***` against a live, correct watcher.
+
+    The pattern now lives in `fleet/jobkey.py` and all of it is one definition:
+    an absence and a definition are not two copies, which is why grepping for
+    the second copy found nothing wrong.
+    """
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.watch = os.path.join(self.cfg.state, "watchers")
+        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def tearDown(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        self.cfg.close()
+
+    def run_tool(self, *args):
+        return subprocess.run([TOOL, *map(str, args)], capture_output=True, text=True,
+                              env=dict(os.environ))
+
+    # A placeholder set key, not the real one. The shape is the whole point
+    # -- four ids joined by commas, written as one row for one watcher --
+    # and real job ids would put a real account's queue in a public repo.
+    SET_KEY = "123450,123451,123452,123453"
+
+    def test_a_set_key_is_refused_at_registration(self):
+        r = self.run_tool("alpha", self.SET_KEY, self.proc.pid)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_nothing_is_written_for_a_refused_key(self):
+        """A file written here is the whole defect: it reads as a live watcher."""
+        self.run_tool("alpha", self.SET_KEY, self.proc.pid)
+        self.assertEqual(glob.glob(self.watch + "/*.json"), [])
+
+    def test_the_refusal_says_where_the_key_would_have_failed(self):
+        r = self.run_tool("alpha", self.SET_KEY, self.proc.pid)
+        self.assertIn("fleetnudge", r.stderr)
+        self.assertIn(self.SET_KEY, r.stderr)
+
+    def test_a_plain_job_id_still_registers(self):
+        r = self.run_tool("alpha", "123456", self.proc.pid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(glob.glob(self.watch + "/alpha-123456-*.json")), 1)
+
+    def test_an_array_task_key_still_registers(self):
+        r = self.run_tool("alpha", "123456_7", self.proc.pid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_local_label_still_registers(self):
+        """`--local` keys are labels, not ids, and hyphens are ordinary in them."""
+        r = self.run_tool("--local", "alpha", "nightly-build", self.proc.pid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_clear_still_removes_a_row_the_check_would_now_refuse(self):
+        """The rows already on disk were written before the check existed.
+
+        Validating `--clear` too would strand exactly the rows that most need
+        removing, and clearing one is the remedy a reader is pointed at.
+        """
+        os.makedirs(self.watch, exist_ok=True)
+        f = os.path.join(self.watch, "alpha-%s-999999.json" % self.SET_KEY)
+        with open(f, "w") as fh:
+            json.dump({"session": "alpha", "job": self.SET_KEY, "pid": 999999,
+                       "starttime": "1", "armed": "2026-12-21T10:46:00-05:00",
+                       "note": ""}, fh)
+        r = self.run_tool("--clear", "alpha", self.SET_KEY)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(f))
+
+    def test_what_register_accepts_is_what_nudge_can_deliver_to(self):
+        """The property the two tools now share, stated once as a test.
+
+        Family A of docs/checks-that-reassure.md is the reason the keys below
+        include one of each: a list of only-good keys passes against a tool that
+        accepts everything, which is precisely the version this replaces.
+        """
+        from fleet import jobkey
+        for key, accepted in (("123456", True), ("123456_7", True),
+                              ("nightly-build", True), ("a" * 64, True),
+                              (self.SET_KEY, False), ("a" * 65, False),
+                              ("has space", False), ("", False),
+                              ("-leading-dash", False), ("../escape", False)):
+            with self.subTest(key=key):
+                self.assertEqual(jobkey.ok(key), accepted)
+                r = self.run_tool("alpha", key, self.proc.pid)
+                self.assertEqual(r.returncode == 0, accepted, r.stderr)

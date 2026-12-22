@@ -30,6 +30,42 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fleetregister` accepted job keys `fleetnudge` can never deliver to**, so a
+  watcher could register, read on the board as healthy, and have every nudge it
+  would ever carry refused -- for a reason fixed at the moment of registration,
+  hours before there was news. A comma-separated set key did exactly that twice,
+  on 2026-12-21 and 2026-12-22, and both times it was a coordinator reading the
+  board that noticed, not the session whose result was lost; the watcher had been
+  alive and polling correctly throughout. The key rule now lives in
+  `fleet/jobkey.py` and `fleetregister` asks it, the same way it already asks
+  `fleet.config` for the state directory. `--clear` deliberately does NOT check,
+  because the rows that most need clearing are the ones written before the check
+  existed.
+
+  **This is a minor bump**: `fleetregister` now exits `2` on input it used to
+  accept.
+
+### Added
+
+- `fleet/jobkey.py`, the third of the named-once modules beside
+  `fleet/nudgetext.py` and `fleet/nudgeexit.py`. Its docstring records what made
+  this instance different: **one definition and one absence are not two copies**,
+  so the usual check for this family -- grep for the duplicate -- had nothing to
+  find. It also records why it must not be merged with `JOB_RE` in
+  `bin/fleetwatch`, which answers a different question from site configuration
+  and only looks alike.
+
+- A guard that `bin/` holds no second copy of the job-key class, beside one that
+  the shared pattern has not drifted. **The first version of the second guard was
+  a check that reassures**: it asserted `fleetnudge.JOB_RE is jobkey.RE`, which
+  passes even against a hand-rolled copy, because `re.compile` consults
+  `re._cache` and returns the same object for an identical pattern string. It
+  went green with the defect restored, and was replaced with an equality check
+  once that was measured.
+
+
 ## [0.20.0] - 2026-12-22
 
 ### Fixed

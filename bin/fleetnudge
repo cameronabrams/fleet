@@ -57,6 +57,7 @@ Exit codes, split by who must act (`fleet/nudgeexit.py` names them):
 import argparse, contextlib, fcntl, glob, json, os, re, subprocess, sys, time, urllib.request
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from fleet import config as fc
+from fleet import jobkey
 from fleet import nudgeexit
 from fleet import nudgelog
 from fleet import nudgetext
@@ -79,7 +80,11 @@ STATE = fc.state_dir(CFG)
 LOG = os.path.join(STATE, "nudges.log")
 LOCKS = os.path.join(STATE, "nudge-locks")
 MAX_TEXT = nudgetext.MAX_TEXT
-JOB_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+\[\]-]{0,63}")
+# One definition, in `fleet.jobkey`, which `fleetregister` now asks too: the
+# tool that writes the credential and the tool that spends it had better
+# agree on what one looks like. See that module for why the absence of a
+# check in the writer was invisible to a grep for a duplicated pattern.
+JOB_RE = jobkey.RE
 CONFIRM_WAIT = 60.0                        # seconds for the typed line to reach the transcript
 
 def tmux(*a):

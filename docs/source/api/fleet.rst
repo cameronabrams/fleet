@@ -17,6 +17,7 @@ Submodules
    fleet.fetchlog
    fleet.history
    fleet.identity
+   fleet.jobkey
    fleet.kernels
    fleet.mailstat
    fleet.nudgeexit

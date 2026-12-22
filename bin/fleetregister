@@ -173,6 +173,17 @@ if [ "${1:-}" = "--local" ]; then WORK=local; shift; fi
 [ "$#" -ge 3 ] || usage "a session, a job id and a pid are all required, got $#"
 [ "$#" -le 4 ] || usage "too many arguments (a note with spaces needs quoting), got $#"
 S=$1; J=$2; P=$3; N=${4:-}
+# The key is checked HERE and not in --clear. A registration is a credential
+# fleetnudge later spends, and a key fleetnudge cannot match refuses every nudge
+# it will ever carry -- for a reason fixed at this moment, while the row goes on
+# reading as a healthy watcher until the watcher has news. Twice with the same
+# comma-separated set key (2026-12-21, 2026-12-22), both times found afterwards
+# by a coordinator reading the board rather than by the session that lost the
+# result. Asked of `fleet.jobkey` rather than matched against a copy of the
+# pattern here, the same way the state directory above comes from `fleet.config`.
+if ! JOBWHY=$(PYTHONPATH="$HERE/.." python3 -m fleet.jobkey "$J" 2>&1); then
+  usage "$JOBWHY"
+fi
 # A pid alone is not an identity: the kernel reuses them. Measured here
 # 2026-09-12 -- pid_max 4194304, 2.6-5.9 pids/s -> full wrap in 8-19 days -- so a
 # registration that is never cleared is EVENTUALLY GUARANTEED to name an
