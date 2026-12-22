@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-22
+
 ### Fixed
 
 - **`fleetregister` accepted job keys `fleetnudge` can never deliver to**, so a
