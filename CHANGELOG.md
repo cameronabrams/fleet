@@ -30,6 +30,32 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fleetboard` under a systemd user unit reported every session's state,
+  version and working directory as `?`.** A user unit's `PATH` holds only the
+  system directories, and `claude` lives in `~/.local/bin` -- so
+  `claude agents --json`, the authority on all three columns, could not be run.
+
+  The board was behaving exactly as designed: it said `claude agents could not be
+  read -- every status below is ?` and rendered `?` rather than anything
+  reassuring. **That is what makes it worth naming.** A board that is honestly
+  blind is still blind, and nothing on the screen connected thirty `?` marks to
+  one missing directory. It was found by looking at the page the new
+  `fleetserve` served, within minutes of the service starting -- not by anything
+  failing.
+
+  `fleetnudge` had met the same wall on 2026-09-16 and fixed it with a line of
+  its own. That line is now `fleet/userpath.py` and both tools call it: the fix
+  had to exist in two places or in neither.
+
+### Added
+
+- `fleet/userpath.py`, with both sightings written down. Only `PATH` lookups
+  move, so it cannot change which sibling tool a board reads -- those are
+  resolved from the running file's own directory, and stay that way.
+
+
 ## [0.23.0] - 2026-12-23
 
 ### Added

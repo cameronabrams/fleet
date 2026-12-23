@@ -31,4 +31,5 @@ Submodules
    fleet.reach
    fleet.snapshot
    fleet.transcripts
+   fleet.userpath
    fleet.versions

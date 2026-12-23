@@ -64,6 +64,7 @@ from fleet import nudgeexit
 from fleet import nudgelog
 from fleet import nudgetext
 from fleet import pending
+from fleet import userpath
 from fleet import version_flag
 from fleet.agents import list_agents
 from fleet.panes import (is_agent_pane, ours_agent_pane, CAPTURE, reconcile, screen_state,
@@ -71,10 +72,9 @@ from fleet.panes import (is_agent_pane, ours_agent_pane, CAPTURE, reconcile, scr
 from fleet.procs import ancestors, claude_procs, ppid
 from fleet.transcripts import PROJECTS, session_name
 
-# A systemd user unit's PATH is only the system directories (observed 2026-09-16).
-os.environ["PATH"] = os.pathsep.join(
-    [os.path.expanduser("~/.local/bin")]
-    + (os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin").split(os.pathsep))
+# A systemd user unit's PATH is only the system directories (observed 2026-09-16,
+# and again on `fleetboard` 2026-12-23 -- see `fleet.userpath` for both).
+userpath.ensure()
 
 CFG = fc.load()
 OURS = fc.fleet_name(CFG)   # which fleet this one is; "" before fleetinit has run

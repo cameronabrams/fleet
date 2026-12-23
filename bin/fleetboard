@@ -53,6 +53,7 @@ from fleet import version_flag
 from fleet import versions
 from fleet import snapshot
 from fleet import transcripts
+from fleet import userpath
 from fleet.panes import (LABELS, agent_label, belongs, fleet_label,
                          is_agent_pane, strip_escapes)
 
@@ -73,6 +74,11 @@ CACHE = os.path.join(STATE, "cache", "board.json")
 # `~/bin` is one person's install, and a board that reads whatever `fleetwatch`
 # happens to be on PATH is reading a different version than it ships with.
 BIN = os.path.dirname(os.path.realpath(__file__))
+# `claude` is the one thing here resolved from PATH rather than from BIN, and
+# under a systemd user unit PATH holds only the system directories. Without this
+# the board draws a full screen with every state, version and cwd as `?` -- see
+# `fleet.userpath`, which was written for the day that happened.
+userpath.ensure()
 # In --watch, re-run the slow sources when the cache is older than this. Without
 # it a watched board shows one measurement forever and ages it in the footer --
 # which is how it survived its own data loss on 2026-10-03.
