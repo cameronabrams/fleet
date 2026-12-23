@@ -26,9 +26,45 @@ when someone has quoted it: a reader needs a version boundary to say which figur
 they meant.
 
 Releases are cut with `scripts/release.sh <version>`, which prints the pending
-entries and makes you confirm the bump against this list.
+entries and makes you confirm the bump against this list. It pushes the tag and
+stops there: CI decides whether the tag publishes, and the script never learns
+the verdict. `python3 scripts/release_status.py` reconciles the two afterwards
+and says which tags have no Release and whether that was the gate refusing
+them.
 
 ## [Unreleased]
+
+### Fixed
+
+- **A release could be created and the step still fail.** On 2026-12-10 the
+  publish step exited 1 on `HTTP 500 (.../releases)` one second AFTER GitHub had
+  created v0.18.1's release. The release is complete, with its notes, authored
+  by `github-actions[bot]`; its workflow run is red forever. And because
+  `gh release create` is not idempotent, the one remedy a person has when
+  looking at a red publish -- re-run it -- would have failed too, with "release
+  already exists".
+
+  The step is `scripts/publish-release.sh` now. It ASKS whether the release
+  exists rather than reading HTTP codes out of `gh`'s stderr: a failed `create`
+  and a missing release are different facts. It is idempotent, and it retries,
+  because a 5xx is transient by definition. `publish` still needs `test` and
+  `docs` -- a retry on the create is not permission to publish an untested tag.
+
+### Added
+
+- **`python3 scripts/release_status.py`**, which reconciles tags against GitHub
+  Releases. `release.sh` pushes the tag and stops; CI decides minutes later, in
+  another place, and the script never learns the verdict. So a tag is pushed
+  BEFORE its tests run, and a version the gate refuses leaves its tag behind
+  with no Release page -- correct, permanent, and indistinguishable from a
+  release that was lost.
+
+  `v0.5.0` and `v0.18.0` are the refused kind: their tests failed and `publish`
+  was skipped. Establishing that took thirty-odd API calls by hand, six weeks
+  after the fact, and the same reading is what turned up v0.18.1 above. The four
+  pairs of (release, run) now print as four different verdicts, only one of
+  which -- no release, green gate -- is marked as needing anybody. A tag whose
+  run has aged out of retention prints as unknown rather than as either.
 
 ## [0.23.3] - 2026-12-23
 

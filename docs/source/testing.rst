@@ -103,6 +103,28 @@ extractor exits non-zero on a missing or empty section instead of printing nothi
 an empty release body reads as "this release changed nothing", not as "the script
 broke".
 
+**The script never learns whether the tag published.** It pushes and exits; CI
+decides, minutes later, in another place. A tag is therefore pushed *before* its
+tests run — pushing it is what starts them — so a version the gate refuses leaves
+its tag behind permanently, with no Release page. That is correct, and it is
+indistinguishable from a release that was *lost*:
+
+.. code-block:: bash
+
+   $ python3 scripts/release_status.py
+
+reconciles the two and says which it was. ``v0.5.0`` and ``v0.18.0`` are refused
+tags; their tests failed and ``publish`` was skipped. The same reading turns up
+``v0.18.1``, whose run is red and whose release exists — GitHub returned HTTP 500
+one second *after* creating it. A run with no record left is printed as unknown
+rather than as either, because retention is not evidence.
+
+``scripts/publish-release.sh`` is what the workflow calls, and it asks whether the
+release exists rather than reading HTTP codes out of ``gh``'s stderr: a failed
+``create`` and a missing release are different facts, as v0.18.1 showed. It is
+idempotent, so re-running a workflow whose release already exists is not a
+conflict — which is the remedy that did not work the day it was needed.
+
 Building these docs
 -------------------
 

@@ -66,10 +66,10 @@ jobs:
           echo "--- notes ---"; cat NOTES.md
 
       - name: Create the release
+        # In a script, not inline, so it can be tested: `tests/test_publish_release.py`
+        # drives it against a stand-in `gh`. The four lines that were here exited 1
+        # on an HTTP 500 that arrived one second after GitHub created v0.18.1's
+        # release -- red run, real release, and a re-run would have failed too.
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            --title "fleet $GITHUB_REF_NAME" \
-            --notes-file NOTES.md \
-            --verify-tag
+        run: scripts/publish-release.sh "$GITHUB_REF_NAME" NOTES.md
