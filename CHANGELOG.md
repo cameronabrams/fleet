@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.23.3] - 2026-12-23
+
 ### Fixed
 
 - **A test that forgot its `FakeConfig` passed, against the developer's own
