@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-23
+
 ### Added
 
 - **`fleetserve`: the board on a loopback port, for a window that is not a tmux
