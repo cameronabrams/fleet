@@ -34,6 +34,8 @@ them.
 
 ## [Unreleased]
 
+## [0.23.4] - 2026-12-23
+
 ### Fixed
 
 - **A release could be created and the step still fail.** On 2026-12-10 the
