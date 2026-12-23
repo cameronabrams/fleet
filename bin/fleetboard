@@ -92,6 +92,16 @@ def _colored():
     into files by people who did not write its configuration, and a tool that
     needs its own setting for what the environment already says is a tool that
     gets its output piped through `sed`. Presence and non-empty, per no-color.org.
+
+    FORCE_COLOR is the same argument run backwards, and it is here for the same
+    reason rather than as a favor to one caller. `fleetserve` pipes this board
+    into a browser, where the colors are the whole message -- red `!` for the
+    reader, a named session for a line addressed to it -- and a pipe is not a
+    terminal, so without this the page would be uniformly plain and say nothing
+    about who must act. The alternative was a private flag or `[board] color =
+    "always"` in the configuration, which would have turned the pane board plain
+    or colored for a reason that has nothing to do with the pane. NO_COLOR still
+    wins: an explicit refusal of color outranks a caller asking for it.
     """
     if BOARD["color"] == "never":
         return False
@@ -99,6 +109,8 @@ def _colored():
         return True
     if os.environ.get("NO_COLOR"):
         return False
+    if os.environ.get("FORCE_COLOR"):
+        return True
     return sys.stdout.isatty()
 
 C = {"dim":"\033[2m","b":"\033[1m","r":"\033[0m","red":"\033[31m","grn":"\033[32m",
@@ -2003,14 +2015,28 @@ def main():
                     help="also list the parked sessions (counted by default)")
     ap.add_argument("--watch", nargs="?", const=15, type=int, metavar="N",
                     help="redraw every N seconds (default 15)")
+    # `--watch` has always been `--auto` plus a loop; this is the half of it that
+    # was not reachable on its own. A caller that draws the board repeatedly by
+    # some other means -- `fleetserve` draws it for a browser -- would otherwise
+    # have to decide for itself when the slow sources are too old, which is a
+    # second copy of REFRESH and of the condition below it.
+    ap.add_argument("--auto", action="store_true",
+                    help="re-run the slow sources if the cache is older than "
+                         f"{REFRESH // 60} min (what --watch does on every redraw)")
     a = ap.parse_args()
     if a.json:
         # Rejected rather than ignored. `--watch` asks for a redrawing screen and
         # `--view` for a layout; neither means anything to a document, and a flag
         # accepted and quietly dropped is how a caller comes to believe it did
         # something. `--refresh` DOES mean something here and is honoured.
+        # `--auto` is in this list although it would MEAN something to a
+        # document, and that is deliberate: `--json` already states the cache's
+        # own age in `cache.at`, so a reader decides from the document rather
+        # than from how it was produced. Honoring `--auto` here would put a
+        # second staleness policy on documents, one that leaves no trace in the
+        # document it produced.
         for flag, val in (("--watch", a.watch), ("--view", a.view),
-                          ("--parked", a.parked)):
+                          ("--parked", a.parked), ("--auto", a.auto)):
             if val:
                 ap.error(f"--json takes no {flag}: it prints one document, not a view")
         json.dump(board_json(refresh=a.refresh), sys.stdout, indent=2, sort_keys=True)
@@ -2028,7 +2054,7 @@ def main():
         except KeyboardInterrupt:
             pass
     else:
-        draw(refresh, show_parked=a.parked, view=a.view)
+        draw(refresh, auto=a.auto, show_parked=a.parked, view=a.view)
 
 if __name__ == "__main__":
     main()

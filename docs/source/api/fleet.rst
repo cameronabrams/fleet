@@ -13,6 +13,8 @@ Submodules
    :maxdepth: 4
 
    fleet.agents
+   fleet.ansihtml
+   fleet.checkout
    fleet.config
    fleet.fetchlog
    fleet.history

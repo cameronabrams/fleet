@@ -9,7 +9,7 @@ Both regressions pinned here are of one kind -- a source that fails must reach
 the screen as unknown. That is the board's own stated rule, and it was broken in
 two places on arrival.
 """
-import contextlib, datetime, io, json, os, tempfile, textwrap, time, unittest
+import contextlib, datetime, io, json, os, sys, tempfile, textwrap, time, unittest
 from unittest import mock
 from fleet import fetchlog
 from fleet import mailstat
@@ -3787,3 +3787,53 @@ class TheFullViewMustFitWithRoomToSpare(unittest.TestCase):
         """Not a terminal is still always full, however little room is claimed."""
         self.assertEqual(
             self.b.pick_view(None, "auto", False, needed=99, available=1), "full")
+
+
+class AutoIsHalfOfWatch(unittest.TestCase):
+    """`--watch` has always been `--auto` plus a loop.
+
+    The half that was not reachable on its own is the refresh RULE: re-run the
+    slow sources when the cache is over `REFRESH` old. `fleetserve` draws the
+    board repeatedly for a browser, and without this flag it would have had to
+    decide that for itself -- a second copy of the constant and of the condition
+    beside it, in a tool with no other opinion about the cluster.
+    """
+
+    def setUp(self):
+        self.cfg = FakeConfig()
+        self.b = load_tool("fleetboard")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def run_main(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["fleetboard", *argv]), \
+             mock.patch.object(self.b, "draw") as draw, \
+             contextlib.redirect_stdout(out):
+            try:
+                self.b.main()
+            except SystemExit as e:
+                return e.code, draw, out.getvalue()
+        return 0, draw, out.getvalue()
+
+    def test_auto_reaches_draw(self):
+        _code, draw, _out = self.run_main("--auto")
+        self.assertTrue(draw.call_args.kwargs["auto"])
+
+    def test_a_plain_draw_does_not_refresh_by_itself(self):
+        _code, draw, _out = self.run_main()
+        self.assertFalse(draw.call_args.kwargs["auto"])
+
+    def test_json_refuses_it_rather_than_dropping_it(self):
+        """`--json` states the cache's own age in `cache.at`, so a reader of the
+        document decides from the document. Honoring `--auto` here would be a
+        second staleness policy for documents, one leaving no trace in the one
+        it produced -- and a flag accepted and quietly ignored is how a caller
+        comes to believe it did something."""
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["fleetboard", "--json", "--auto"]), \
+             contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            self.b.main()
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("--auto", err.getvalue())

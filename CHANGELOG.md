@@ -30,6 +30,58 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Added
+
+- **`fleetserve`: the board on a loopback port, for a window that is not a tmux
+  pane.** `ssh -L 8787:localhost:8787 <host>` and open it in a browser; the page
+  redraws on its own and shows the frame's age. It binds `127.0.0.1` and there is
+  no flag to change that -- the board carries session names, working directories
+  and job ids, and an option is correct until the day somebody is in a hurry.
+
+  **It renders nothing.** The page shows the characters `fleetboard` printed,
+  with the escapes turned into markup by the new `fleet/ansihtml.py`. A
+  browser-native board built from `fleetboard --json` was the obvious thing to
+  build and is the thing this tool exists instead of: the board's layout is an
+  argument about who must act -- red `!` for the reader, a named session for a
+  line addressed to it, dim `?` for a source that could not answer -- and a
+  second renderer re-decides all of it, silently, whenever the first one changes.
+
+- **`fleetboard --auto`**: re-run the slow cluster sources only if the cache is
+  over ten minutes old. This is what `--watch` has always applied on every
+  redraw; it was split out rather than reimplemented in `fleetserve`, because a
+  browser tab left open all day must not mean an ssh to the cluster every few
+  seconds, and a copy of that rule in a tool with no other opinion about the
+  cluster is a second derivation waiting to disagree. `--json` refuses it rather
+  than dropping it: that document already states its own cache age.
+
+- `fleet/checkout.py`, holding `being_edited` -- the check that refuses to print
+  a systemd unit naming a checkout somebody is editing. It was `fleetmail`'s; the
+  second tool that generates a unit arrived today, and a copied predicate is the
+  family this repository keeps finding.
+
+### Fixed
+
+- `fleetboard` now honors `FORCE_COLOR`, as it already honors `NO_COLOR`. Through
+  a pipe it dropped color entirely, and the color is the part of the board that
+  says who must act -- a plain board is a different board, not the same one
+  without decoration.
+
+### Measured
+
+- **Two findings that changed `fleetserve`'s design before it shipped**, both
+  from watching a real `fleetboard --watch` through a pipe on 2026-12-23:
+
+  - Its output is **block-buffered** through a pipe, so frames arrive in 8 KB
+    lumps rather than as they are drawn.
+  - The pauses **inside a single draw** reach **0.33 s**. The first version
+    treated 0.4 s of quiet as "the frame is finished", which put the settle
+    window inside the pause -- publishing a half-drawn board, and doing it
+    exactly when the machine is busy, which is when somebody is looking.
+
+  Both questions disappear by running whole draws: an exited process is a
+  finished picture. A frame can be stale, and says so; it can never be partial.
+
+
 ## [0.22.0] - 2026-12-23
 
 ### Added

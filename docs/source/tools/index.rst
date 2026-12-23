@@ -60,6 +60,9 @@ version: they are released together.
    * - :doc:`fleetboard`
      - one screen: who is working, who is blocked, what is wrong
      - writes a cache
+   * - :doc:`fleetserve`
+     - that same screen on a loopback port, for a browser
+     - nothing
    * - :doc:`fleetcontext`
      - context size per session; compact one, or reset its color
      - tmux, with ``--go``
@@ -91,6 +94,7 @@ Most tools read ``~/.claude/projects/`` (transcripts), ``/proc`` and
    fleetgantt
    fleetinit
    fleetboard
+   fleetserve
    fleetcontext
    fleetnudge
    fleetmail

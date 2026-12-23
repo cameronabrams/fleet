@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""fleetserve -- the board on a port, for a window that is not a tmux pane.
+
+  fleetserve                serve on http://127.0.0.1:8787 until stopped
+  fleetserve --port 9000    somewhere else
+  fleetserve --every 10     redraw every 10 seconds (default 15)
+  fleetserve --columns 140  how wide the board thinks it is (default 120)
+  fleetserve --unit         print the systemd user unit and how to install it
+
+Read it from a laptop with an ssh tunnel:
+
+  ssh -L 8787:localhost:8787 <host>     then open http://localhost:8787
+
+**It binds 127.0.0.1 and there is no flag to change that.** The board carries
+session names, working directories, job ids and cluster state; it is a window
+into one person's fleet, not a service. A tunnel is one flag on the ssh command
+that is already being typed, and the alternative is an option that is correct
+until the day somebody is in a hurry.
+
+**It renders nothing.** The page shows the characters `fleetboard` printed, with
+the ANSI escapes turned into markup by `fleet.ansihtml` -- same layout, same
+marks, same colors meaning the same things. A second renderer built from
+`fleetboard --json` was the obvious alternative and is the thing this tool exists
+instead of: the board's layout is an argument about who must act, and a second
+renderer re-decides all of it, silently, every time the first one changes.
+
+It decides no refresh policy either. Each draw is `fleetboard --auto`, which is
+the flag `--watch` has always applied on every redraw: re-run the slow cluster
+sources only if the cache is over ten minutes old. A browser tab left open all
+day must not mean an ssh to the cluster every few seconds, and the tool that
+already knows when to make that call is the one making it.
+
+**A frame is a whole process, and its age is on the page.** Draws are run one at
+a time to completion, so a frame can be stale but never partial -- an exited
+process is a finished picture, where a pipe watched for a pause is a guess that
+is wrong exactly when the machine is busy. Measured 2026-12-23 before this was
+written the other way: inside a single `--watch` draw the output pauses for up to
+0.33s, and any settle timer short enough to be useful is inside that.
+
+**A draw that fails is said, not swallowed.** The last good frame stays on the
+page -- it is still the best picture anyone has -- but the line above it says the
+newer draw failed and when. The same rule the board keeps about its own sources:
+absence is rendered, and never passes for a pass.
+"""
+import argparse
+import html
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from fleet import ansihtml
+from fleet import version_flag
+from fleet.checkout import being_edited
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+HOST = "127.0.0.1"
+PORT = 8787
+EVERY = 15
+COLUMNS = 120
+# A draw that has to refresh runs `fleetwatch` and `fleetcontext` -- about six
+# seconds between them, and an ssh to the cluster that can be slower than usual.
+# Generous on purpose: this bound is here so a wedged draw cannot stop the loop
+# forever, not to express an opinion about how long a healthy one takes.
+DRAW_TIMEOUT = 180
+
+
+class Board:
+    """Draws `fleetboard` on a timer and keeps the most recent whole frame."""
+
+    def __init__(self, every, columns):
+        self.every, self.columns = every, columns
+        self.lock = threading.Lock()
+        self.stop_now = threading.Event()
+        self.frame, self.at = None, None
+        self.trouble = None          # (when, what) of the most recent failed draw
+
+    def env(self):
+        env = dict(os.environ)
+        # The board asks the terminal how wide it is, and `shutil.get_terminal_size`
+        # reads these before asking the device -- so a pipe gets the shape chosen
+        # here rather than the 80x24 fallback.
+        env["COLUMNS"], env["LINES"] = str(self.columns), "200"
+        # It drops color when stdout is not a terminal, which a pipe is not. The
+        # colors are the part of the board that says WHO must act, so a plain
+        # page would be a different board, not the same one without decoration.
+        env["FORCE_COLOR"] = "1"
+        return env
+
+    def start(self):
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while not self.stop_now.is_set():
+            began = time.time()
+            self._draw(began)
+            # From the START of the draw, so a slow refresh does not add itself
+            # to the interval and quietly halve the redraw rate.
+            self.stop_now.wait(max(1.0, self.every - (time.time() - began)))
+
+    def _draw(self, began):
+        try:
+            r = subprocess.run([os.path.join(BIN, "fleetboard"), "--auto"],
+                               capture_output=True, text=True, env=self.env(),
+                               timeout=DRAW_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return self._failed(f"the draw did not finish within {DRAW_TIMEOUT}s")
+        except OSError as e:
+            return self._failed(f"fleetboard could not be run: {e}")
+        if r.returncode != 0:
+            return self._failed(f"fleetboard exited {r.returncode}")
+        if not r.stdout.strip():
+            return self._failed("fleetboard printed nothing")
+        with self.lock:
+            self.frame, self.at, self.trouble = r.stdout, began, None
+
+    def _failed(self, what):
+        with self.lock:
+            self.trouble = (time.time(), what)
+
+    def current(self):
+        with self.lock:
+            return self.frame, self.at, self.trouble
+
+    def stop(self):
+        self.stop_now.set()
+
+
+def age_line(at, trouble):
+    """What to say above the board. Never silence, and never a bare frame."""
+    drawn = f"drawn {time.strftime('%H:%M:%S', time.localtime(at))}, " \
+            f"{time.time() - at:.0f}s ago"
+    if trouble:
+        when, what = trouble
+        return (f"{drawn} — THE DRAW AT {time.strftime('%H:%M:%S', time.localtime(when))} "
+                f"FAILED ({what}), so this is older than it looks")
+    return drawn
+
+
+PAGE = """<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<style>
+  :root {{ color-scheme: dark; }}
+  body {{ margin: 0; background: #0d1117; color: #c9d1d9;
+          font: 13px/1.35 ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", monospace; }}
+  #age {{ padding: 10px 16px 0; color: #8b949e; font-size: 12px; }}
+  #wrap {{ padding: 10px 16px 28px; }}
+  pre {{ margin: 0; white-space: pre; }}
+  /* The board's own vocabulary. `dim` is a source that could not answer and
+     `red` is the reader's to act on, so neither may wash out on this background. */
+  .b   {{ font-weight: 700; color: #f0f6fc; }}
+  .dim {{ color: #8b949e; }}
+  .red {{ color: #ff7b72; }}
+  .grn {{ color: #7ee787; }}
+  .yel {{ color: #e3b341; }}
+  .blu {{ color: #79c0ff; }}
+  .cyn {{ color: #56d4dd; }}
+  .b.dim {{ color: #8b949e; }} .b.red {{ color: #ff7b72; }}
+  .b.grn {{ color: #7ee787; }} .b.yel {{ color: #e3b341; }}
+  .b.blu {{ color: #79c0ff; }} .b.cyn {{ color: #56d4dd; }}
+  /* Trouble and lost are VISIBLE states, not the absence of a fresh one. */
+  #age.trouble {{ color: #e3b341; font-weight: 700; }}
+  body.lost #wrap {{ opacity: 0.4; }}
+  body.lost #age {{ color: #ff7b72; font-weight: 700; }}
+</style></head>
+<body>
+<div id="age">connecting&hellip;</div>
+<div id="wrap"><pre id="board"></pre></div>
+<script>
+// A failed poll must CHANGE the page. Leaving the last good frame up, looking
+// exactly as it did when it was current, is the one outcome this tool is
+// against -- the board's own rule about absence, one layer further out.
+let lost = null;
+async function poll() {{
+  try {{
+    const r = await fetch('frame', {{cache: 'no-store'}});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    document.getElementById('board').innerHTML = d.html;
+    const age = document.getElementById('age');
+    age.textContent = d.age;
+    age.classList.toggle('trouble', d.trouble);
+    document.body.classList.remove('lost');
+    lost = null;
+  }} catch (e) {{
+    if (lost === null) lost = new Date();
+    document.body.classList.add('lost');
+    document.getElementById('age').textContent =
+      'NOT REACHABLE since ' + lost.toLocaleTimeString()
+      + ' \\u2014 what you see is from before that';
+  }}
+}}
+poll(); setInterval(poll, {poll}000);
+</script>
+</body></html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    board = None
+    poll_every = 3
+
+    def _send(self, code, body, ctype):
+        raw = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0].rstrip("/") or "/"
+        if path == "/":
+            self._send(200, PAGE.format(title=html.escape(TITLE), poll=self.poll_every),
+                       "text/html; charset=utf-8")
+        elif path == "/frame":
+            frame, at, trouble = self.board.current()
+            if frame is None:
+                age = ("no board yet — " + trouble[1]) if trouble \
+                    else "waiting for the first draw"
+                body = {"html": "", "age": age, "trouble": bool(trouble)}
+            else:
+                body = {"html": ansihtml.to_html(frame),
+                        "age": age_line(at, trouble), "trouble": bool(trouble)}
+            self._send(200, json.dumps(body), "application/json")
+        else:
+            self._send(404, "not here\n", "text/plain; charset=utf-8")
+
+    def log_message(self, *a):
+        pass          # one line per poll, every few seconds, forever
+
+
+UNIT = """# {service}
+[Unit]
+Description=fleetserve: the fleet board on http://{host}:{port}
+
+[Service]
+# Absolute path: a user unit's PATH is only the system directories, so ~/bin is
+# not on it.
+ExecStart={tool} --port {port} --every {every} --columns {columns}
+{env}
+Type=simple
+# A draw that fails does NOT stop this: the page says the draw failed and keeps
+# showing the last whole frame, which is still the best picture anyone has. So a
+# restart here is for the server process itself dying, and nothing else.
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def do_unit(a):
+    tool = os.path.join(BIN, "fleetserve")
+    service = "fleetserve.service"
+    env = ""
+    if os.environ.get("FLEET_CONFIG"):
+        env = f"Environment=FLEET_CONFIG={os.environ['FLEET_CONFIG']}"
+    # The unit names THIS copy, because `BIN` resolves from this file. Same trap
+    # `fleetmail timer` warns about: generate it from the copy you develop in and
+    # a service runs your working tree, including a file saved half-written.
+    dirty = being_edited(BIN)
+    if dirty is not False:
+        print(f"\n  !! The unit below runs {tool}")
+        print("     and that copy " + ("has uncommitted changes."
+                                       if dirty else "is not a checkout git can read."))
+        print("     Generate this from a deployed checkout instead -- one nothing edits:")
+        print("         git -C <repo> worktree add <deploy-dir> --detach HEAD")
+        print("         <deploy-dir>/bin/fleetserve --unit")
+    print(f"\n  One file for ~/.config/systemd/user/ -- {service}.")
+    print("  It must be a FILE ON DISK: a transient `systemd-run --user` unit lives")
+    print("  in /run and is gone after a reboot.\n")
+    print(UNIT.format(service=service, tool=tool, host=HOST, port=a.port,
+                      every=a.every, columns=a.columns, env=env))
+    print(f"""  Install it:
+
+    systemctl --user daemon-reload
+    systemctl --user enable --now {service}
+    systemctl --user status {service}
+
+  A user unit stops when the last session of this user ends, unless lingering
+  is on -- which is what makes it survive a logout and come back after a reboot:
+
+    loginctl enable-linger $USER
+
+  Then, from the machine you read it on:
+
+    ssh -L {a.port}:localhost:{a.port} <host>     and open http://localhost:{a.port}
+""")
+    return 0
+
+
+TITLE = "fleetboard"
+
+
+def main():
+    version_flag()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--port", type=int, default=PORT, metavar="N",
+                    help=f"port on {HOST} (default {PORT})")
+    ap.add_argument("--every", type=int, default=EVERY, metavar="N",
+                    help=f"seconds between board draws (default {EVERY})")
+    ap.add_argument("--columns", type=int, default=COLUMNS, metavar="N",
+                    help=f"how wide the board thinks it is (default {COLUMNS})")
+    ap.add_argument("--poll", type=int, default=3, metavar="N",
+                    help="seconds between browser polls (default 3)")
+    ap.add_argument("--unit", action="store_true",
+                    help="print the systemd user unit and how to install it")
+    a = ap.parse_args()
+    if a.unit:
+        return do_unit(a)
+
+    board = Board(a.every, a.columns)
+    board.start()
+    Handler.board, Handler.poll_every = board, a.poll
+    try:
+        httpd = ThreadingHTTPServer((HOST, a.port), Handler)
+    except OSError as e:
+        # The common mistake is a second copy, and the common reason to look is
+        # that the page stopped answering -- so this says which, rather than
+        # greeting it with a traceback about socketserver internals.
+        print(f"\n  cannot listen on {HOST}:{a.port}: {e}\n"
+              f"  something already has that port -- `ss -ltnp | grep {a.port}` says what.\n",
+              file=sys.stderr)
+        return 2
+    print(f"\n  fleetboard on http://{HOST}:{a.port}  "
+          f"(draw every {a.every}s, {a.columns} columns)")
+    print(f"  from elsewhere:  ssh -L {a.port}:localhost:{a.port} <host>\n")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        board.stop()
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

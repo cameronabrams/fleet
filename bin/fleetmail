@@ -54,6 +54,7 @@ and, from `announce`, that at least one correspondent could not be addressed.
 import argparse, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, textwrap, time, tomllib
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from fleet import config as fc
+from fleet.checkout import being_edited
 from fleet import fetchlog
 from fleet import mailstat
 from fleet import nudgeexit
@@ -1015,23 +1016,6 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
-
-def being_edited(path):
-    """Whether `path` sits in a checkout with uncommitted changes, or None.
-
-    None when it is not a git checkout at all, or git cannot answer -- unknown,
-    not clean, because the whole point of asking is that a wrong "no" is the
-    dangerous direction.
-    """
-    try:
-        r = subprocess.run(["git", "-C", path, "status", "--porcelain"],
-                           capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if r.returncode != 0:
-        return None
-    return bool(r.stdout.strip())
-
 
 def do_timer(a):
     need_mail()
