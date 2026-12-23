@@ -462,7 +462,10 @@ bounded the wait: not systemd (``TimeoutStartUSec=infinity`` is the
 ``Type=oneshot`` default), not ssh, not git. The fetch sat 78 minutes having
 printed nothing, and five polls did not happen.
 
-``git()`` now carries two bounds, answering different questions:
+``git()`` now carries two bounds, answering different questions. Both come from
+:mod:`fleet.sshkeep`, which ``scripts/release.sh`` asks as well — the release
+script's own push hung on this same defect on 2026-12-23, while shipping the fix
+you are reading about:
 
 .. list-table::
    :widths: 25 75

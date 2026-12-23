@@ -136,12 +136,103 @@ class ReleaseRules(unittest.TestCase):
     def test_the_script_refuses_to_confirm_without_a_terminal(self):
         """A confirmation that defaults to yes when nothing can answer is
         decorative. --yes is the deliberate way past it."""
-        src = open(os.path.join(APP, "scripts", "release.sh")).read()
+        with open(os.path.join(APP, "scripts", "release.sh")) as f:
+            src = f.read()
         self.assertIn("! -t 0", src)
         self.assertIn("ASSUME_YES", src)
         i, j = src.index("Pending entries"), src.index("Running the test suite")
         self.assertLess(i, j, "the entries must be shown BEFORE the tests run, "
                               "so a stop costs nothing")
+
+
+class EveryNetworkCallIsBounded(unittest.TestCase):
+    """`set -e` does not catch a hang: a hang is not a nonzero exit, it is a
+    script that never returns. The push at the end of `release.sh` did exactly
+    that during the release that shipped the same fix for `fleetmail`
+    (2026-12-23), and `fleetmail`'s own hang before that sat 78 minutes having
+    printed nothing.
+
+    The bounds themselves are tested in `tests/test_sshkeep.py`. What is tested
+    here is that this script USES them -- for every call, including one added
+    later by somebody who did not read this file.
+    """
+
+    def src(self):
+        with open(os.path.join(APP, "scripts", "release.sh")) as f:
+            return f.read()
+
+    def commands(self):
+        """The lines that RUN something.
+
+        Comments are dropped, and so is anything starting `echo`: the failure
+        paths deliberately print `git push origin main` as the command a human
+        should re-run, and a scan that could not tell a printed command from an
+        executed one would have to choose between flagging the help text and
+        missing the real thing.
+        """
+        out = []
+        for line in self.src().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and not line.startswith("echo "):
+                out.append(line)
+        return out
+
+    NETWORK = ("fetch", "push", "pull", "clone", "ls-remote")
+
+    def test_no_call_to_origin_bypasses_the_wrapper(self):
+        bare = [l for l in self.commands()
+                if re.search(r"\bgit\s+(%s)\b" % "|".join(self.NETWORK), l)]
+        self.assertEqual(bare, [], "these reach the network as a bare git call; "
+                                   "route them through net() so they are bounded")
+
+    def test_the_scan_is_looking_at_a_real_script(self):
+        """A scan over an empty list passes. This one has to find the local
+        calls it is NOT complaining about, and the wrapped ones it wants."""
+        cmds = self.commands()
+        self.assertTrue(any(l.startswith("git commit") for l in cmds), cmds[:5])
+        for verb in ("fetch --quiet origin main", "push origin main",
+                     'push origin "v$VERSION"', 'ls-remote --tags origin'):
+            self.assertTrue(any(l.startswith("net " + verb) or
+                                ("net " + verb) in l for l in cmds),
+                            f"no wrapped `net {verb}` in the script")
+
+    def test_the_wrapper_bounds_the_wall_clock_too(self):
+        """Keepalives cannot see a peer that answers but never finishes."""
+        src = self.src()
+        i = src.index("net() {")
+        body = src[i:src.index("\n}", i)]
+        self.assertIn("timeout", body)
+        self.assertIn("-k", body, "something that ignores TERM must still die")
+        self.assertIn("$NET_TIMEOUT", body, "the bound comes from fleet.sshkeep")
+        self.assertNotIn("--foreground", body,
+                         "--foreground stops timeout signalling the process "
+                         "GROUP, which is what kills the ssh git spawned")
+
+    def test_an_empty_answer_from_the_module_sets_nothing(self):
+        """An empty `GIT_SSH_COMMAND` is not 'unset' to git, so exporting what
+        the module printed would override the wrapper it meant to defer to."""
+        self.assertIn('[ -n "$KEEP" ]', self.src())
+
+    def test_the_remote_tag_check_cannot_read_silence_as_absence(self):
+        """It was `ls-remote | grep -q .`, which could not tell "origin says
+        there is no such tag" from "origin did not answer" -- and inside an `if`
+        condition `set -e` is off, so a failed call read as permission to
+        release over a tag that already existed."""
+        for line in self.commands():
+            if "ls-remote" in line:
+                self.assertNotIn("grep", line, line)
+        self.assertIn('REMOTE_TAG', self.src())
+
+    def test_a_push_that_does_not_land_says_how_to_finish(self):
+        """Everything before the push is local and undoable. After it the commit
+        and the tag exist here whatever happened on origin, so the failure has
+        to leave behind the command that finishes the job."""
+        src = self.src()
+        self.assertIn("git push origin v$VERSION", src)
+        self.assertIn("has NOT published", src)
+        i, j = src.index("net push origin main"), src.index("Done. release.yaml")
+        self.assertIn("git ls-remote origin main", src[i:j],
+                      "a killed push may or may not have landed; say how to look")
 
 
 if __name__ == "__main__":

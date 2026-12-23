@@ -30,6 +30,7 @@ Submodules
    fleet.procs
    fleet.reach
    fleet.snapshot
+   fleet.sshkeep
    fleet.transcripts
    fleet.userpath
    fleet.versions

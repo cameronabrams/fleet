@@ -55,6 +55,52 @@ fi
 
 cd "$(git rev-parse --show-toplevel)"
 
+# ── A git call that reaches the network is bounded ────────────────────────────
+#
+# Four of the calls below talk to origin over ssh, and none of them used to be
+# bounded. `set -e` does not help: a hang is not a nonzero exit, it is a script
+# that never returns. The push at the end of this file did exactly that during
+# the release that shipped the same fix for `fleetmail` (2026-12-23).
+#
+# Both bounds come from `fleet/sshkeep.py`, which is also where the reasoning for
+# the numbers is written down -- keepalives to tell a silent peer from a slow
+# transfer, a generous wall clock for what keepalives cannot see. Asking the
+# module beats copying three ssh options into shell: the options are the short
+# part, and the deference rule below is the subtle one.
+#
+# The module prints NOTHING when somebody has already chosen an ssh command,
+# through `GIT_SSH_COMMAND` or `core.sshCommand`. Overriding one would discard
+# another fleet's jump host or hardware key, so an empty answer means set
+# nothing -- not set it to the empty string, which git does not read as "unset".
+#
+# Both calls run from the repository root -- `cd` above -- which is what puts
+# `fleet` on python's path. A python that cannot answer at all leaves KEEP empty
+# and so defers, the same direction the module itself takes when it cannot read
+# the config: unknown is not absent. The wall clock does NOT defer, because a
+# release whose own repository will not import has a worse problem than a hang.
+NET_TIMEOUT="$(python3 -c 'from fleet import sshkeep; print(sshkeep.TIMEOUT)')"
+NET_ENV=()
+if KEEP="$(python3 -m fleet.sshkeep)" && [ -n "$KEEP" ]; then
+    NET_ENV=(env "GIT_SSH_COMMAND=$KEEP")
+fi
+
+# `timeout` without --foreground puts the command in its own process group and
+# signals the GROUP, so the ssh git spawned dies with git rather than being
+# orphaned still holding the socket. That is the thing `fleetmail` needed
+# `start_new_session` and `killpg` to get in python; here it is the default.
+# Measured 2026-12-23: a grandchild of a timed-out command was gone a second
+# later. -k follows with KILL for anything that ignores TERM.
+net() {
+    local rc=0
+    timeout -k 10 "$NET_TIMEOUT" ${NET_ENV[@]+"${NET_ENV[@]}"} git "$@" || rc=$?
+    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+        echo "ERROR: 'git $1' got no answer in ${NET_TIMEOUT}s and was killed." >&2
+        echo "       A silent peer, not a slow one: the keepalives would have" >&2
+        echo "       tripped on a dead socket inside a minute." >&2
+    fi
+    return "$rc"
+}
+
 if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "ERROR: working tree has uncommitted changes — commit or stash them first" >&2
     exit 1
@@ -66,7 +112,7 @@ if [ "$BRANCH" != "main" ]; then
     exit 1
 fi
 
-git fetch --quiet origin main
+net fetch --quiet origin main
 if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
     echo "ERROR: main and origin/main differ — push or pull first, so the tag names" >&2
     echo "       a commit that exists on origin" >&2
@@ -83,7 +129,13 @@ if git rev-parse "v$VERSION" >/dev/null 2>&1; then
     exit 1
 fi
 
-if git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q .; then
+# NOT `ls-remote | grep -q .`, which was here and could not tell "origin says
+# there is no such tag" from "origin did not answer": both are no output, and in
+# an `if` condition `set -e` is disabled, so a timed-out call read as permission
+# to release. An empty list is not a pass. `net` fails loudly instead, and the
+# assignment propagates it.
+REMOTE_TAG="$(net ls-remote --tags origin "refs/tags/v$VERSION")"
+if [ -n "$REMOTE_TAG" ]; then
     echo "ERROR: tag v$VERSION already exists on origin" >&2
     exit 1
 fi
@@ -201,8 +253,28 @@ git commit -m "Release v$VERSION"
 git tag -a "v$VERSION" -m "fleet v$VERSION"
 
 echo "Pushing commit and tag v$VERSION to origin..."
-git push origin main
-git push origin "v$VERSION"
+
+# Two pushes, two different half-states, and the difference matters enough to
+# say out loud. Everything before this point is local and undoable; from here
+# the commit and the tag exist here whatever happens next, so a failure needs to
+# leave behind the command that finishes the job rather than a bare exit code.
+# A killed push is the worst case to report honestly: it may or may not have
+# landed, and re-running is safe either way.
+if ! net push origin main; then
+    echo "" >&2
+    echo "The commit was not confirmed on origin. The release has NOT published:" >&2
+    echo "the tag is what triggers it, and it is still only local." >&2
+    echo "  check:   git ls-remote origin main" >&2
+    echo "  finish:  git push origin main && git push origin v$VERSION" >&2
+    exit 1
+fi
+if ! net push origin "v$VERSION"; then
+    echo "" >&2
+    echo "main is on origin but the TAG is not, so the release has NOT published" >&2
+    echo "and no workflow has run. Nothing needs undoing; it needs finishing:" >&2
+    echo "  finish:  git push origin v$VERSION" >&2
+    exit 1
+fi
 
 echo ""
 echo "Done. release.yaml will re-run the suite and create the GitHub Release."

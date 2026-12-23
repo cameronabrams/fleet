@@ -30,6 +30,45 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`scripts/release.sh` could hang forever on any of its four calls to
+  origin.** `set -e` does not catch a hang: a hang is not a nonzero exit, it is a
+  script that never returns. The push at the end of it did exactly that while
+  shipping v0.19.3, which bounded `fleetmail`'s `git()` against this same
+  defect.
+
+  All four -- the fetch, the `ls-remote`, and both pushes -- now go through a
+  `net()` wrapper carrying ssh keepalives and a wall clock. `timeout` without
+  `--foreground` runs the command in its own process group and signals the
+  GROUP, so the ssh git spawned dies with git instead of being orphaned still
+  holding the socket; that is what `fleetmail` needed `start_new_session` and
+  `killpg` to get in python, and it is measured rather than assumed.
+
+- **A remote tag check that read silence as absence.** It was
+  `git ls-remote --tags origin ... | grep -q .`, which cannot tell "origin says
+  there is no such tag" from "origin did not answer" -- both are no output -- and
+  inside an `if` condition `set -e` is off, so a failed call read as permission
+  to release over a tag that already existed. The result is captured and tested
+  now, and a call that fails stops the release.
+
+- **A push that did not land left no way to finish.** Everything before the push
+  is local and undoable; after it the commit and the tag exist locally whatever
+  happened on origin. Each failure now names what state it left behind and the
+  command that completes the release, and distinguishes "main is not confirmed on
+  origin" from "main is up but the tag is not, so nothing has published".
+
+### Changed
+
+- **The two bounds moved to `fleet/sshkeep.py`**, which `fleetmail` imports and
+  `release.sh` asks on the command line, the way `fleetregister` asks
+  `fleet.jobkey`. The ssh options are short enough that a second copy looks
+  harmless; the reasoning for the numbers, and the rule that defers to an
+  `ssh` command somebody else configured, are the parts that must not be written
+  twice. `fleetinit`'s `ConnectTimeout` is deliberately NOT folded in: a single
+  interactive ssh that wants an unreachable host to fail in seconds is a
+  different question from a transfer whose peer went quiet mid-way.
+
 ## [0.23.1] - 2026-12-23
 
 ### Fixed

@@ -3,6 +3,7 @@ from unittest import mock
 from fleet import mailstat
 from fleet import fetchlog
 from fleet import nudgetext
+from fleet import sshkeep
 from tests.support import FakeConfig, load_tool
 
 TOML = """
@@ -1332,7 +1333,7 @@ class TheReleaseScriptAnnounces(unittest.TestCase):
         """Before the tag, the announcement would name a release page that does
         not exist yet, and a release that died at the push would already have
         been announced."""
-        self.assertLess(self.src.index('git push origin "v$VERSION"'),
+        self.assertLess(self.src.index('net push origin "v$VERSION"'),
                         self.src.index("fleetmail announce"))
 
     def test_a_mailbox_failure_does_not_fail_the_release(self):
@@ -1672,10 +1673,11 @@ class ASilentPeerMustNotStopTheLoop(Base):
                 return "", ""
             returncode = 0
 
-        # Only the `git config` read is stubbed. The environment-variable branch
-        # is left real, because it is the one these tests are about.
+        # Only the `git config` read is stubbed, and it is stubbed where it now
+        # LIVES -- `fleet.sshkeep`, not this tool. The environment-variable
+        # branch is left real, because it is the one these tests are about.
         with mock.patch.dict(os.environ, environ, clear=False), \
-             mock.patch.object(self.m.subprocess, "run") as cfg, \
+             mock.patch.object(sshkeep.subprocess, "run") as cfg, \
              mock.patch.object(self.m.subprocess, "Popen", FakePopen):
             cfg.return_value = mock.Mock(stdout="")      # nothing configured
             if "GIT_SSH_COMMAND" not in environ:
@@ -1699,18 +1701,9 @@ class ASilentPeerMustNotStopTheLoop(Base):
         env = self.env_of(GIT_SSH_COMMAND="ssh -i /keys/special")["env"]
         self.assertEqual(env["GIT_SSH_COMMAND"], "ssh -i /keys/special")
 
-    def test_a_configured_core_sshcommand_is_left_alone_too(self):
-        """The env var is not the only place somebody can have chosen one, and
-        it is the one that WINS -- so the quiet override is the dangerous case."""
-        with mock.patch.object(self.m.subprocess, "run") as run:
-            run.return_value = mock.Mock(stdout="ssh -J jump\n")
-            self.assertTrue(self.m._ssh_command_is_someone_elses())
-
-    def test_a_config_read_that_fails_defers_rather_than_overrides(self):
-        """Unknown is not absent. A `git config` that cannot answer leaves the
-        setup as it found it, which is the recoverable direction."""
-        with mock.patch.object(self.m.subprocess, "run", side_effect=OSError("no git")):
-            self.assertTrue(self.m._ssh_command_is_someone_elses())
+    # The deference rule itself is tested in `tests/test_sshkeep.py`, which is
+    # where it lives. What stays here is that `git()` ASKS -- a tool that stopped
+    # calling it would pass every test over there.
 
     def test_git_runs_in_its_own_session_so_the_group_can_be_killed(self):
         self.assertTrue(self.env_of()["new_session"])
@@ -1813,9 +1806,9 @@ class TheGeneratedUnitDoesNotBoundTheFetch(Base):
     constant small enough to catch a hang is small enough to kill those
     deliveries, and the generator cannot know the count in advance.
 
-    The bound is per-subprocess and lives in the tool (SSH_KEEPALIVE,
-    GIT_TIMEOUT), where it also holds for a fetch run by hand, by another
-    fleet, or by a unit written before either existed.
+    The bound is per-subprocess and lives in `fleet/sshkeep.py`, where it also
+    holds for a fetch run by hand, by another fleet, or by a unit written
+    before either existed -- and now for `scripts/release.sh` as well.
     """
 
     def directives(self, *argv):
@@ -1833,7 +1826,7 @@ class TheGeneratedUnitDoesNotBoundTheFetch(Base):
 
     def test_the_unit_does_not_set_an_ssh_command(self):
         """It would override `core.sshCommand` for every fleet that generates a
-        unit -- the case `_ssh_command_is_someone_elses` exists to protect."""
+        unit -- the case `fleet.sshkeep.someone_elses` exists to protect."""
         lines, _ = self.directives()
         self.assertEqual([l for l in lines if "GIT_SSH_COMMAND" in l], [], lines)
 
@@ -1841,7 +1834,7 @@ class TheGeneratedUnitDoesNotBoundTheFetch(Base):
         _, out = self.directives()
         self.assertIn("NO TimeoutStartSec", out)
         self.assertIn("PER MESSAGE", out)
-        self.assertIn("GIT_TIMEOUT", out, "it must name where the bound lives")
+        self.assertIn("sshkeep", out, "it must name where the bound lives")
 
     def test_the_timer_says_a_hang_stops_it_rather_than_delaying_it(self):
         _, out = self.directives()

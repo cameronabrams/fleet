@@ -59,6 +59,7 @@ from fleet import fetchlog
 from fleet import mailstat
 from fleet import nudgeexit
 from fleet import nudgetext
+from fleet import sshkeep
 from fleet import version_flag
 
 CFG = fc.load()
@@ -105,50 +106,18 @@ Reply with `fleetmail send {frm} "..." --as <you> --go`. -->
 # literal `-`, and five polls simply did not happen. Every other sign on the
 # machine said the fleet was healthy. Nothing was missed that time, by luck.
 #
-# Two bounds, and they answer different questions.
-#
-# KEEPALIVES tell a silent peer from a slow transfer, which a clock cannot. A
-# large legitimate fetch keeps the socket busy and never trips them; a dead peer
-# trips them in about a minute whatever the transfer size. That is the right
-# instrument for the failure actually seen, and it is set HERE rather than in the
-# generated systemd unit so that it holds for a fetch run by hand, by another
-# fleet, or by a unit somebody wrote before this existed. One place, not two.
-SSH_KEEPALIVE = "ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
-
-# A WALL CLOCK is the backstop for everything keepalives cannot see -- a peer that
-# answers but never finishes, a hung credential helper, a filesystem that stopped
-# responding. Generous on purpose: the mailbox fetches on this fleet finish in
-# under a second, so 900s is three orders of magnitude of headroom and still a
-# bound. 124 is the shell's convention for "killed by a timeout", and it is not a
-# code git itself returns.
-GIT_TIMEOUT = 900
-GIT_TIMED_OUT = 124
-
-
-def _ssh_command_is_someone_elses():
-    """Whether this checkout already has an ssh command somebody chose.
-
-    `GIT_SSH_COMMAND` OVERRIDES `core.sshCommand`, so setting it unconditionally
-    would silently discard a wrapper another fleet configured -- a custom
-    identity, a jump host, a hardware key. Deferring costs those setups the
-    keepalives; overriding costs them their authentication, and a fleet whose
-    mail stops with an ssh error is worse off than one whose mail is slow.
-    """
-    if os.environ.get("GIT_SSH_COMMAND"):
-        return True
-    try:
-        r = subprocess.run(["git", "config", "--get", "core.sshCommand"],
-                           cwd=MAIL.get("clone") or ".", capture_output=True,
-                           text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        return True          # cannot tell: do not overwrite what may be there
-    return bool(r.stdout.strip())
+# Both bounds, and the reasoning for the numbers, live in `fleet/sshkeep.py`:
+# there are two callers now, in two languages, and `scripts/release.sh` needs the
+# same ones. Named here only so this file still reads as a program.
+GIT_TIMEOUT = sshkeep.TIMEOUT
+GIT_TIMED_OUT = sshkeep.TIMED_OUT
 
 
 def git(*a, cwd=None, timeout=GIT_TIMEOUT):
     env = dict(os.environ)
-    if not _ssh_command_is_someone_elses():
-        env["GIT_SSH_COMMAND"] = SSH_KEEPALIVE
+    keep = sshkeep.command_for(cwd or MAIL.get("clone"))
+    if keep:
+        env["GIT_SSH_COMMAND"] = keep
     p = subprocess.Popen(["git", *a], cwd=cwd or MAIL.get("clone"),
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, env=env, start_new_session=True)
@@ -985,8 +954,8 @@ ExecStart={tool} fetch --go --nudge-wait {nudge_wait}
 # to kill those deliveries and lose the mail they carried, and the generator
 # cannot know the count in advance.
 #
-# The bound belongs per-subprocess, and lives in the tool: see SSH_KEEPALIVE and
-# GIT_TIMEOUT in `fleetmail` itself. Repeating it here would be a second copy of
+# The bound belongs per-subprocess, and lives in `fleet/sshkeep.py` (COMMAND,
+# TIMEOUT), which is what GIT_TIMEOUT here is bound from. Repeating it would be a second copy of
 # one fact, and it would cover only the runs this unit makes -- not a fetch run
 # by hand, by another fleet, or by a unit somebody wrote before any of this
 # existed.
