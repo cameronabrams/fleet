@@ -34,6 +34,20 @@ them.
 
 ## [Unreleased]
 
+### Changed
+
+- `fleetserve` now draws the **compact** roster by default, and takes
+  `--view {compact,full}` (with `--full` as shorthand). The browser has no pane
+  height, so the server tells the board `LINES=200` to keep anything from being
+  cut off -- which made `auto` always resolve to `full`. The view is now named
+  rather than inferred, and `auto` is not among the choices, because a
+  passthrough that always means one thing is that thing under another name.
+  Compact drops the `ver` column (version drift becomes one line) and `cwd`, and
+  ranks sessions by last activity with anything waiting, supervising live work,
+  or unreadable pinned above. `fleetserve --unit` writes the view into the
+  generated `ExecStart`, so an installed service keeps drawing what it was
+  installed to draw.
+
 ## [0.23.4] - 2026-12-23
 
 ### Fixed

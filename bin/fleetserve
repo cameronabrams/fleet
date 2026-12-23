@@ -5,6 +5,7 @@
   fleetserve --port 9000    somewhere else
   fleetserve --every 10     redraw every 10 seconds (default 15)
   fleetserve --columns 140  how wide the board thinks it is (default 120)
+  fleetserve --view full    the wide table instead of the compact roster
   fleetserve --unit         print the systemd user unit and how to install it
 
 Read it from a laptop with an ssh tunnel:
@@ -24,7 +25,21 @@ marks, same colors meaning the same things. A second renderer built from
 instead of: the board's layout is an argument about who must act, and a second
 renderer re-decides all of it, silently, every time the first one changes.
 
-It decides no refresh policy either. Each draw is `fleetboard --auto`, which is
+**The view is named here, not inferred.** Each draw asks for one by name --
+the compact roster by default, `--view full` for the wide table. `auto` is not
+among the choices, although `fleetboard` has it: `auto` picks by how many rows
+the pane has, and this tool tells the child `LINES=200` precisely so that
+nothing is cut off. An `auto` offered from here would be a setting that always
+means `full` and never says so.
+
+Compact is the default because what that view drops is what a browser window
+has least use for: the `ver` column, which becomes one line of drift, and
+`cwd`, which the session name implies. What it adds is an ORDER -- most
+recently active first, with anything waiting, anything supervising live work,
+and anything whose activity cannot be read pinned above that -- where the full
+view is a table sorted by name. A page nobody has to scroll is the point.
+
+It decides no refresh policy either. Every draw carries `--auto`, which is
 the flag `--watch` has always applied on every redraw: re-run the slow cluster
 sources only if the cache is over ten minutes old. A browser tab left open all
 day must not mean an ssh to the cluster every few seconds, and the tool that
@@ -54,6 +69,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from fleet import ansihtml
+from fleet import config as fc
 from fleet import version_flag
 from fleet.checkout import being_edited
 
@@ -62,6 +78,12 @@ HOST = "127.0.0.1"
 PORT = 8787
 EVERY = 15
 COLUMNS = 120
+# Derived, never a second list: `fleetboard` owns the vocabulary, and a view it
+# gains should be offerable here without anyone remembering this file. `auto` is
+# dropped for the reason in the module docstring -- there is no pane height to
+# choose from, so it would resolve to `full` every time.
+VIEWS = tuple(v for v in fc.BOARD_VIEWS if v != "auto")
+VIEW = "compact"
 # A draw that has to refresh runs `fleetwatch` and `fleetcontext` -- about six
 # seconds between them, and an ssh to the cluster that can be slower than usual.
 # Generous on purpose: this bound is here so a wedged draw cannot stop the loop
@@ -72,8 +94,8 @@ DRAW_TIMEOUT = 180
 class Board:
     """Draws `fleetboard` on a timer and keeps the most recent whole frame."""
 
-    def __init__(self, every, columns):
-        self.every, self.columns = every, columns
+    def __init__(self, every, columns, view=VIEW):
+        self.every, self.columns, self.view = every, columns, view
         self.lock = threading.Lock()
         self.stop_now = threading.Event()
         self.frame, self.at = None, None
@@ -104,7 +126,8 @@ class Board:
 
     def _draw(self, began):
         try:
-            r = subprocess.run([os.path.join(BIN, "fleetboard"), "--auto"],
+            r = subprocess.run([os.path.join(BIN, "fleetboard"), "--auto",
+                                "--view", self.view],
                                capture_output=True, text=True, env=self.env(),
                                timeout=DRAW_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -244,7 +267,7 @@ Description=fleetserve: the fleet board on http://{host}:{port}
 [Service]
 # Absolute path: a user unit's PATH is only the system directories, so ~/bin is
 # not on it.
-ExecStart={tool} --port {port} --every {every} --columns {columns}
+ExecStart={tool} --port {port} --every {every} --columns {columns} --view {view}
 {env}
 Type=simple
 # A draw that fails does NOT stop this: the page says the draw failed and keeps
@@ -279,7 +302,7 @@ def do_unit(a):
     print("  It must be a FILE ON DISK: a transient `systemd-run --user` unit lives")
     print("  in /run and is gone after a reboot.\n")
     print(UNIT.format(service=service, tool=tool, host=HOST, port=a.port,
-                      every=a.every, columns=a.columns, env=env))
+                      every=a.every, columns=a.columns, view=a.view, env=env))
     print(f"""  Install it:
 
     systemctl --user daemon-reload
@@ -310,6 +333,11 @@ def main():
                     help=f"seconds between board draws (default {EVERY})")
     ap.add_argument("--columns", type=int, default=COLUMNS, metavar="N",
                     help=f"how wide the board thinks it is (default {COLUMNS})")
+    v = ap.add_mutually_exclusive_group()
+    v.add_argument("--view", choices=VIEWS, default=VIEW,
+                   help=f"which board view to draw (default {VIEW})")
+    v.add_argument("--full", dest="view", action="store_const", const="full",
+                   help="shorthand for --view full")
     ap.add_argument("--poll", type=int, default=3, metavar="N",
                     help="seconds between browser polls (default 3)")
     ap.add_argument("--unit", action="store_true",
@@ -318,7 +346,7 @@ def main():
     if a.unit:
         return do_unit(a)
 
-    board = Board(a.every, a.columns)
+    board = Board(a.every, a.columns, a.view)
     board.start()
     Handler.board, Handler.poll_every = board, a.poll
     try:
@@ -332,7 +360,7 @@ def main():
               file=sys.stderr)
         return 2
     print(f"\n  fleetboard on http://{HOST}:{a.port}  "
-          f"(draw every {a.every}s, {a.columns} columns)")
+          f"(draw every {a.every}s, {a.columns} columns, {a.view} view)")
     print(f"  from elsewhere:  ssh -L {a.port}:localhost:{a.port} <host>\n")
     try:
         httpd.serve_forever()

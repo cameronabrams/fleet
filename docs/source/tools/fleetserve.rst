@@ -48,10 +48,30 @@ Two things the board cannot see through a pipe, this tool tells it:
        one. A plain page would be a different board, not the same one without
        decoration.
 
+Which view, and why not ``auto``
+--------------------------------
+
+The page shows the **compact** roster by default; ``--view full`` draws the wide
+table instead. The view is named on the command line rather than inferred,
+because the third thing the board cannot see through a pipe is how tall its
+reader's window is — and this tool answers ``LINES=200`` precisely so that
+nothing is cut off. :doc:`fleetboard`'s ``auto`` chooses by pane height, so an
+``auto`` offered here would resolve to ``full`` every time, under another name.
+It is not among the choices.
+
+Compact is the default because what that view drops is what a browser window has
+least use for — the ``ver`` column, which becomes one line of version drift, and
+``cwd``, which the session name implies — and what it adds is an order: most
+recently active first, with anything waiting, anything supervising live work, and
+anything whose activity cannot be read pinned above that. The full view is a
+table sorted by name, which is the right thing in a pane you are returning to and
+the wrong thing on a page you glance at.
+
 A frame is a whole process
 --------------------------
 
-Each draw is one ``fleetboard --auto`` run, to completion, one at a time. **A
+Each draw is one ``fleetboard --auto --view <view>`` run, to completion, one at
+a time. **A
 frame can be stale; it can never be partial.**
 
 The first version of this tool read ``fleetboard --watch`` through a pipe and

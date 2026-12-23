@@ -1,3 +1,6 @@
+import argparse
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -8,6 +11,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
+from fleet import config as fc
 from tests.support import APP, BASE_TOML, FakeConfig, load_tool
 
 TOOL = os.path.join(APP, "bin", "fleetserve")
@@ -51,17 +55,19 @@ class ADrawIsAWholeProcess(Base):
         frame, at, trouble = b.current()
         self.assertEqual((frame, at, trouble), ("a frame\n", 1000.0, None))
 
-    def test_the_command_is_fleetboard_auto_and_nothing_else(self):
+    def test_the_command_is_fleetboard_auto_and_the_named_view(self):
         """`--auto` is the refresh policy, and it belongs to the board. A tool
         that decided here when the cluster sources are too old would be a second
-        copy of `REFRESH` and of the condition beside it."""
+        copy of `REFRESH` and of the condition beside it. The VIEW is the one
+        thing this tool does decide, because the child has no pane to read it
+        from -- see `TheViewIsNamedRatherThanInferred`."""
         b = self.board()
         with mock.patch.object(self.s.subprocess, "run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="x")
             b._draw(1.0)
         cmd = run.call_args[0][0]
         self.assertEqual(os.path.basename(cmd[0]), "fleetboard")
-        self.assertEqual(cmd[1:], ["--auto"])
+        self.assertEqual(cmd[1:], ["--auto", "--view", "compact"])
 
     def test_a_failed_draw_is_recorded_and_the_good_frame_stays(self):
         """Still the best picture anyone has -- but the page has to say that a
@@ -209,3 +215,140 @@ class OverHttp(Base):
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.get(url + "/etc/passwd")
         self.assertEqual(e.exception.code, 404)
+
+
+class TheViewIsNamedRatherThanInferred(unittest.TestCase):
+    """`auto` would be a setting that always means `full` and never says so.
+
+    `fleetboard --auto` picks its view from the pane height, and this tool tells
+    the child `LINES=200` precisely so that nothing is cut off -- the browser
+    scrolls and there is no fold. So the two halves have to be checked together:
+    offering `auto` here is not a neutral passthrough, it is `full` under
+    another name, and `test_auto_is_not_offered_and_here_is_why` is that pair.
+    """
+
+    def setUp(self):
+        self.cfg = FakeConfig(toml=BASE_TOML, briefs=())
+        self.s = load_tool("fleetserve")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def parse(self, argv):
+        with mock.patch.object(self.s.sys, "argv", ["fleetserve"] + argv), \
+                mock.patch.object(self.s, "do_unit", return_value=0) as unit:
+            # `--unit` short-circuits before the socket, so the parsed namespace
+            # arrives here without a server ever being bound.
+            self.s.main()
+        return unit.call_args[0][0]
+
+    def test_the_default_is_the_compact_roster(self):
+        """What the reader asked for: no `ver` column and ranked by last
+        activity. Pinned in three places because they are three defaults -- the
+        constant, the parser, and the Board that a caller builds by hand."""
+        self.assertEqual(self.s.VIEW, "compact")
+        self.assertEqual(self.parse(["--unit"]).view, "compact")
+        self.assertEqual(self.s.Board(every=15, columns=120).view, "compact")
+
+    def test_the_full_table_is_still_one_flag_away(self):
+        for argv in (["--unit", "--full"], ["--unit", "--view", "full"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.parse(argv).view, "full")
+
+    def test_the_view_reaches_the_child(self):
+        """A flag parsed and then dropped is how a caller comes to believe it
+        did something."""
+        b = self.s.Board(every=15, columns=120, view="full")
+        with mock.patch.object(self.s.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="x")
+            b._draw(1.0)
+        self.assertEqual(run.call_args[0][0][1:], ["--auto", "--view", "full"])
+
+    def test_auto_is_not_offered_and_here_is_why(self):
+        """Both halves, in one test, because either alone is reassurance.
+
+        If the forced `LINES` ever goes away, `auto` becomes a real choice and
+        this test should be revisited -- which is what the second assertion is
+        for. If the choice list ever gains `auto` while `LINES` is still forced,
+        the first assertion catches a passthrough that silently means `full`.
+        """
+        self.assertNotIn("auto", self.s.VIEWS)
+        self.assertGreaterEqual(int(self.s.Board(every=15, columns=120).env()["LINES"]),
+                                200)
+        with mock.patch.object(self.s.sys, "argv",
+                               ["fleetserve", "--view", "auto"]), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                self.s.main()
+        self.assertIn("invalid choice", err.getvalue())
+
+    def test_the_choices_are_the_board_s_own_vocabulary(self):
+        """One definition. A view `fleetboard` gains is offerable here without
+        anyone remembering this file, and a name only this file knows is a flag
+        the child would reject at the first draw."""
+        self.assertEqual(self.s.VIEWS,
+                         tuple(v for v in fc.BOARD_VIEWS if v != "auto"))
+        self.assertIn(self.s.VIEW, self.s.VIEWS)
+
+    def test_fleetboard_really_takes_every_view_this_tool_offers(self):
+        """Not a substring scan of the other file: the real parser, asked.
+
+        `--view X --help` exits 0 only if argparse accepted X first -- choices
+        are validated as the option is read, before `--help` prints and exits.
+        """
+        for v in self.s.VIEWS:
+            with self.subTest(view=v):
+                r = subprocess.run([os.path.join(APP, "bin", "fleetboard"),
+                                    "--view", v, "--help"],
+                                   capture_output=True, text=True, timeout=120)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_view_it_does_not_take_is_really_refused(self):
+        """The partner. Without it the test above passes on a board whose
+        `--view` accepts anything at all."""
+        r = subprocess.run([os.path.join(APP, "bin", "fleetboard"),
+                            "--view", "chunky", "--help"],
+                           capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(r.returncode, 0)
+
+
+class TheUnitRunsTheBoardThisRunWasAskedFor(unittest.TestCase):
+    """The unit is generated from a running invocation, so it has to carry it.
+
+    A flag this tool grows and the unit does not is a service that draws
+    something other than what the person checked before installing it -- and
+    nothing says so, because the page looks like a board either way.
+    """
+
+    def setUp(self):
+        self.cfg = FakeConfig(toml=BASE_TOML, briefs=())
+        self.s = load_tool("fleetserve")
+
+    def tearDown(self):
+        self.cfg.close()
+
+    def unit(self, **kw):
+        a = argparse.Namespace(port=kw.get("port", 8787), every=kw.get("every", 15),
+                               columns=kw.get("columns", 120),
+                               view=kw.get("view", "compact"), unit=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.s.do_unit(a), 0)
+        return out.getvalue()
+
+    def exec_start(self, text):
+        for line in text.splitlines():
+            if line.startswith("ExecStart="):
+                return line
+        self.fail("the unit has no ExecStart line")
+
+    def test_every_choice_this_run_made_is_in_the_exec_line(self):
+        line = self.exec_start(self.unit(port=9001, every=9, columns=137, view="full"))
+        for want in ("--port 9001", "--every 9", "--columns 137", "--view full"):
+            with self.subTest(want=want):
+                self.assertIn(want, line)
+
+    def test_the_compact_default_is_written_down_too(self):
+        """Written down rather than left to the tool's default, so a unit
+        installed today keeps drawing what it drew today if that default moves."""
+        self.assertIn("--view compact", self.exec_start(self.unit()))
