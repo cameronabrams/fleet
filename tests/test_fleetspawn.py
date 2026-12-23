@@ -535,10 +535,11 @@ class TheRegistryIsTheHandleForAQuietSession(unittest.TestCase):
     it from" almost every time, having typed the color correctly.
     """
     def setUp(self):
-        # FakeConfig first: `fleetspawn` reads the configuration at IMPORT, so a
-        # class that loads the tool without one reads the real `~/.config/fleet`.
-        # This class did, and passed here and nowhere else -- CI has no fleet
-        # configuration, which is the point of the rule it broke.
+        # FakeConfig first: `fleetspawn` reads the configuration at IMPORT. This
+        # class once loaded the tool without one, read the real
+        # `~/.config/fleet`, and passed here and nowhere else -- CI has no fleet
+        # configuration, which is the point of the rule it broke. `load_tool`
+        # refuses an unset FLEET_CONFIG now; see `tests/support.py`.
         self.cfg = FakeConfig()
         self.addCleanup(self.cfg.close)
         self.spawn = load_tool("fleetspawn")

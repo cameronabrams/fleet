@@ -24,7 +24,8 @@ class TheCeilingIsNamedOnce(unittest.TestCase):
         test called `load_tool` bare, which made `fleetnudge` read the real
         `~/.config/fleet` at import -- green on this workstation and an error
         anywhere else, which is the rule in CLAUDE.md and the shape of the bug
-        that put v0.18.0 on a tag with red CI."""
+        that put v0.18.0 on a tag with red CI. `load_tool` refuses that now
+        (`tests/support.py`); this stays because the fixture is still needed."""
         cfg = FakeConfig(toml=BASE_TOML, briefs=())
         self.addCleanup(cfg.close)
         self.assertEqual(load_tool("fleetnudge").MAX_TEXT, nudgetext.MAX_TEXT)

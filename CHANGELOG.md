@@ -30,6 +30,27 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A test that forgot its `FakeConfig` passed, against the developer's own
+  fleet.** The tools read `fleet.toml` at IMPORT, so by the time a test holds a
+  module object the reading is done -- against whatever `FLEET_CONFIG` said at
+  that moment, including nothing. Nothing in the output says which configuration
+  answered. Three tests slipped that way on 2026-12-14, and each was fixed by
+  writing a comment warning the next person.
+
+  `tests/support.py::load_tool` refuses now. An unset `FLEET_CONFIG` and one
+  pointing at the real directory are the same mistake with two spellings, so
+  both are refused; so is a fixture whose `fleet.toml` leaves `paths.state` at
+  its default, because a throwaway config directory with a live state directory
+  is the version that looks right while writing real files. A directory with no
+  `fleet.toml`, or an unparsable one, is still a fixture -- those are what the
+  tests of a missing configuration need.
+
+  Measured rather than assumed: removing one class's `FakeConfig` gives five
+  green tests reading `~/.config/fleet` without the guard, and five errors with
+  it. The three warning comments now say the harness enforces it.
+
 ## [0.23.2] - 2026-12-23
 
 ### Fixed

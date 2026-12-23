@@ -15,6 +15,16 @@ pointed at a throwaway configuration. No test reads or writes the real
 configuration, the real state directory, or a real tmux server — tests that need
 tmux use ``TMUX_TMPDIR`` with a short path.
 
+``load_tool`` **enforces that rather than relying on the author to remember.** A
+tool reads ``fleet.toml`` at import, so a ``setUp`` that forgets its
+``FakeConfig`` does not fail — it passes, against whatever fleet the developer
+happens to have, and the only thing that notices is a later run with a different
+``HOME``, reporting somewhere else entirely. Three tests slipped that way on one
+day. An unset ``FLEET_CONFIG``, one pointing at the real directory, and a fixture
+whose ``fleet.toml`` leaves ``paths.state`` at its default are all refused — the
+last because a throwaway config directory with a live state directory is the
+version that looks right while writing real files.
+
 Rules for changes
 -----------------
 

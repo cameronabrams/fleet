@@ -10,6 +10,12 @@
   modules with `FLEET_CONFIG` pointed at a throwaway configuration. No test may
   read or write the real configuration, the real state directory, or a real tmux
   server (use `TMUX_TMPDIR` with a short path; socket paths have a length limit).
+  **`load_tool` refuses rather than trusting you to remember.** A tool reads
+  `fleet.toml` at IMPORT, so a `setUp` missing its `FakeConfig` does not fail --
+  it passes, against your own fleet, and only a run with a different `HOME`
+  notices, somewhere else and much later. Three of those landed in one day
+  (2026-12-14). It also refuses a fixture whose `fleet.toml` leaves `paths.state`
+  at its default, because half a fixture writes real files while looking right.
 - A test for a bug must fail on the code before the fix. When a new test passes
   first time, break the guard it covers and confirm it fails
   (`docs/checks-that-reassure.md`). Run those checks with

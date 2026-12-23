@@ -1762,9 +1762,9 @@ class ZeroPointZeroGBWasEverySmallNumber(unittest.TestCase):
     which this line could have told anybody.
     """
     def setUp(self):
-        # Against a THROWAWAY configuration: `fleetboard` reads one at import,
-        # and a test that lets it find the real `~/.config/fleet` is green here
-        # and an error everywhere else.
+        # Against a THROWAWAY configuration: `fleetboard` reads one at import.
+        # Letting it find the real `~/.config/fleet` used to be green here and an
+        # error everywhere else; `load_tool` refuses it now (`tests/support.py`).
         self.cfg = FakeConfig()
         self.addCleanup(self.cfg.close)
         self.b = load_tool("fleetboard")
