@@ -14,7 +14,8 @@ The line typed is always
 The tag is added here and cannot be left out. It marks the line as a watcher's
 report that a job changed state, never as the human's instruction; each session's
 brief says to check the job and report, and to take no other action on the tag's
-authority. TEXT is one line of printable text, at most 200 characters.
+authority. TEXT is one line of printable text; the ceiling is
+`fleet.nudgetext.MAX_TEXT` and the refusal names it, so this line does not.
 
 It types only into a pane that is idle, shows no dialog, and has an empty input
 line, and presses Enter only when the input line reads back exactly the tagged
@@ -55,6 +56,7 @@ Exit codes, split by who must act (`fleet/nudgeexit.py` names them):
      would have typed into, whose in-session task already notifies it
 """
 import argparse, contextlib, fcntl, glob, json, os, re, subprocess, sys, time, urllib.request
+from typing import NamedTuple
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from fleet import config as fc
 from fleet import jobkey
@@ -150,34 +152,76 @@ def registered(session, job):
             return True
     return False
 
+class Problem(NamedTuple):
+    """One refusal, and whether a RESULT was lost by it.
+
+    The kind is attached where the message is written, not re-derived later by
+    matching on the text. Two derivations of one fact is the family this
+    repository keeps finding, and a classifier that reads its own error strings
+    is that family's most inviting form: the strings are edited for readability
+    and the classifier silently stops matching.
+
+    - ``lost``        a real result existed and did not reach the session
+    - ``unreachable`` nothing can be typed into that session at all
+    - ``nothing``     refused, but no news was lost by it
+    """
+    kind: str
+    message: str
+
+    def __str__(self):
+        return self.message
+
+
+def notice_is_owed(problems):
+    """Whether the addressed session should be TOLD that something was refused.
+
+    Owed when a result was lost AND the session can still be typed into. Both
+    halves matter: a refusal over an empty line lost nothing to report, and a
+    refusal because the session is parked has no pane to report it in. A
+    `lost` beside an `unreachable` is the second case -- the news is gone and
+    there is nowhere to say so, which is what the pending record and the push
+    are for.
+    """
+    return (any(p.kind == "lost" for p in problems)
+            and not any(p.kind == "unreachable" for p in problems))
+
+
 def static_problems(session, job, text, mail_from=None):
-    """Refusals that no amount of waiting fixes."""
+    """Refusals that no amount of waiting fixes, each with what it cost."""
     out = []
     if mail_from and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*", mail_from):
-        out.append(f"--mail-from {mail_from!r} is not a <fleet>/<session> address")
+        out.append(Problem("nothing", f"--mail-from {mail_from!r} is not a <fleet>/<session> address"))
     if not JOB_RE.fullmatch(job):
-        out.append(f"job {job!r} is not a job id")
+        out.append(Problem("lost", f"job {job!r} is not a job id"))
     if not text.strip():
-        out.append("TEXT is empty")
+        out.append(Problem("nothing", "TEXT is empty"))
     elif len(text) > MAX_TEXT:
         # The refusal SAYS HOW TO FIT, because the composer is the only thing
         # that knows which end of the line is disposable. This tool cannot
         # shorten it for you: a nudge is a headline plus a pointer to where the
         # whole result is, and cutting blind takes the pointer and leaves a line
-        # that reads complete and leads nowhere. Five lines were refused here
-        # between 2026-09-30 and 2026-12-01, three of them by two to six
-        # characters, each time because the composer appended the very pointer
-        # that made the news recoverable. None of them was typed.
-        out.append(f"TEXT is {len(text)} characters; the limit is {MAX_TEXT} "
+        # that reads complete and leads nowhere.
+        #
+        # Six lines were refused here between 2026-09-30 and 2026-12-22, at 202,
+        # 202, 206, 229, 937 and 1327 characters; four were real results lost by
+        # a handful of characters, each time because the composer appended the
+        # very pointer that made the news recoverable. The ceiling moved to 240
+        # on 2026-12-23 for those four -- see `fleet.nudgetext` for the whole
+        # measurement -- and the other two stay refused on purpose.
+        #
+        # Raising it was the smaller half. None of the six was ever TYPED, and
+        # the session that lost each one was not told: `tell` below is that half.
+        out.append(Problem("lost",
+                   f"TEXT is {len(text)} characters; the limit is {MAX_TEXT} "
                    f"(fleet.nudgetext.fit(news, tail) shortens the news and keeps "
-                   f"the pointer whole)")
+                   f"the pointer whole)"))
     elif any(not c.isprintable() for c in text):
-        out.append("TEXT must be one line of printable characters")
+        out.append(Problem("lost", "TEXT must be one line of printable characters"))
     if session not in fc.colors(CFG):
-        out.append(f"{session!r} is not a fleet member (no [colors] entry)")
+        out.append(Problem("unreachable", f"{session!r} is not a fleet member (no [colors] entry)"))
     rec = fc.stopped(CFG).get(session)
     if rec:
-        out.append(f"{session} is [{rec['state']}] in fleet.toml")
+        out.append(Problem("unreachable", f"{session} is [{rec['state']}] in fleet.toml"))
     if not mail_from and fc.brief_kind(session) == "coordinator":
         # WATCHERS do not nudge the coordinator: their results go to the human, and
         # the coordinator owns no campaign to be told about. Mail is not a watcher.
@@ -185,11 +229,11 @@ def static_problems(session, job, text, mail_from=None):
         # owns no repository and routes -- and `to: <fleet>/coord` is the example
         # address in fleetmail's own documentation. Refusing it wrote the drop and
         # never delivered the line: mail that reads as broken rather than as refused.
-        out.append("the coordinator is not nudged; its watchers report to the human directly")
+        out.append(Problem("unreachable", "the coordinator is not nudged; its watchers report to the human directly"))
     if not mail_from and not registered(session, job):
         # Relayed mail has no watcher: fleetmail checks its own allowlist before it
         # calls this, and the tag says the line came from another fleet.
-        out.append(f"no watcher registration for {session} job {job} (fleetregister {session} {job} <pid>)")
+        out.append(Problem("lost", f"no watcher registration for {session} job {job} (fleetregister {session} {job} <pid>)"))
     return out
 
 def resolve(session):
@@ -418,7 +462,8 @@ def do_pending(only=None):
               f"--delivered \"<how>\" --go\n")
     return 0
 
-def give_up(code, session, job, text, reason, mail_from=None, informed=False):
+def give_up(code, session, job, text, reason, mail_from=None, informed=False,
+            tell_addressee=False):
     # ONE value, both channels. The phone push and the log field are the same claim
     # made to two audiences -- "nobody was told" -- so they are decided here, from
     # this, and never derived twice. Two derivations of one fact agreeing for a
@@ -454,7 +499,51 @@ def give_up(code, session, job, text, reason, mail_from=None, informed=False):
         where = pending.write(STATE, session, job, text, reason, code, mail_from)
         print(f"  left for {session} to read: {where}\n"
               f"  clear it with: fleetnudge {session} {job} --delivered \"<how>\" --go\n")
+        if tell_addressee:
+            tell(session, job)
     sys.exit(code)
+
+# Short, and composed HERE rather than by any caller, so it cannot be the thing
+# that gets refused for length. It carries no news: the news is in the pending
+# record, which this points at. That is the same headline-plus-pointer shape a
+# nudge has, and it is why this is not a truncation of the refused line -- a cut
+# line reads complete and leads nowhere, while this reads as a pointer and leads
+# somewhere.
+NOTICE = ("a result for you was refused and is waiting; read it with: "
+          "fleetnudge --pending {session}")
+
+def tell(session, job):
+    """Say in the session's own pane that something was refused for it.
+
+    The content has been on disk in `<state>/pending/` since 2026-10-15 and the
+    refusal has been in `nudges.log` since the tool existed. Neither is read by
+    the session they concern: a log is something you go looking in, and nothing
+    prompted anyone to look. Seven results between 2026-09-30 and 2026-12-22
+    existed, were correct, and reached nobody -- four of them refused by between
+    two and twenty-nine characters. Every one was found later by a coordinator
+    reading the board, never by the session that lost it.
+
+    So the notice goes where the session already reads: the pane. It cannot be
+    refused for length because this tool writes it, and it cannot recurse,
+    because it is typed by `deliver` directly rather than sent back through the
+    refusal path that produced it.
+    """
+    r, problem = resolve(session)
+    if problem:
+        # Not an error here. The refusal that brought us has already been
+        # pushed, logged and left in `pending/`; this was the one extra channel
+        # and it is shut. Saying so is better than silence, because the next
+        # reader of this output is deciding whether anybody knows.
+        print(f"  could not tell {session} in its pane: {problem[1]}\n")
+        log(session=session, job=job, text="", outcome="not told",
+            reason=problem[1])
+        return
+    code, detail = deliver(r, session, job, NOTICE.format(session=session))
+    print(f"  told {session}: {detail}\n" if code == nudgeexit.OK
+          else f"  could not tell {session}: {detail}\n")
+    log(session=session, job=job, text=NOTICE.format(session=session),
+        outcome="told" if code == nudgeexit.OK else "not told",
+        code=code, reason=detail)
 
 def deliver(r, session, job, text, mail_from=None):
     """Type, Enter, confirm. Returns (code, detail)."""
@@ -513,8 +602,9 @@ def main():
         for p in problems:
             print(f"  REFUSED: {p}")
         if a.go:
-            give_up(nudgeexit.REFUSED, session, job, text, "; ".join(problems),
-                    mail_from)
+            give_up(nudgeexit.REFUSED, session, job, text,
+                    "; ".join(p.message for p in problems), mail_from,
+                    tell_addressee=notice_is_owed(problems))
         print()
         sys.exit(nudgeexit.REFUSED)
 

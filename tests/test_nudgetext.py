@@ -31,11 +31,21 @@ class TheCeilingIsNamedOnce(unittest.TestCase):
 
     def test_no_tool_writes_the_ceiling_down_itself(self):
         """A literal here is how the copy got in last time, and a comment naming
-        the number is how it stayed wrong without looking wrong."""
+        the number is how it stayed wrong without looking wrong.
+
+        The forbidden strings are built from `MAX_TEXT` rather than typed. They
+        used to be literals -- `"= 200"`, `"limit is 200"` -- which guarded the
+        number they were written beside and nothing else: the day the ceiling
+        moved to 240, this test would have gone on passing while permitting a
+        fresh copy of 240 in either tool. A guard pinned to a value the code no
+        longer uses is the quietest of the checks that reassure, because it
+        keeps passing for the whole time it is useless.
+        """
+        n = str(nudgetext.MAX_TEXT)
         for name in ("fleetnudge", "fleetmail"):
             with open(os.path.join(BIN, name)) as f:
                 src = f.read()
-            for bad in ("NUDGE_MAX", "= 200", "limit is 200"):
+            for bad in ("NUDGE_MAX", "= " + n, "limit is " + n, "most " + n):
                 self.assertNotIn(bad, src,
                                  f"bin/{name} writes the nudge ceiling down itself ({bad!r}); "
                                  f"import it from fleet.nudgetext")

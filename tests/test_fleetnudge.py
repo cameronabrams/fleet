@@ -1,7 +1,9 @@
 import contextlib, io, itertools, json, os, sys, tempfile, unittest
 from unittest import mock
 from fleet import pending
-from tests.support import BASE_TOML, FakeConfig, load_tool
+from tests.support import APP, BASE_TOML, FakeConfig, load_tool
+
+BIN = os.path.join(APP, "bin")
 
 UUID = "aaaaaaaa-0000-4000-8000-000000000001"
 RULE = "─" * 40
@@ -319,35 +321,56 @@ class Refuse(Base):
     arm-time check of that line with the same number.
     """
     def refused(self, text, *argv, job="123456", msg="round 4 finished", pushes=1,
-                code=2):
+                code=2, told=False):
         """`pushes` is 1 for every refusal but one, and the default is the point:
         a refusal means nobody was told, so the human hears of it by the fallback
         channel. The exception is the session that was told by its own in-session
-        task -- see `test_inside_the_session`."""
+        task -- see `test_inside_the_session`.
+
+        `told` is the other half, and it is NOT the default. A refusal that lost
+        a result now types a short notice into the addressed session's pane; a
+        refusal that lost nothing, or that cannot reach the session at all, still
+        types nothing. Which refusals are which is `notice_is_owed`, and the
+        tests below are split so that the ones asserting silence are asserting it
+        for a reason rather than by inheriting it.
+        """
         got, out = self.go(msg, *argv, job=job)
         self.assertEqual(got, code, out)
         self.assertIn(text, out)
-        self.assertEqual(self.keys(), [])
         self.assertEqual(len(self.pushes), pushes)     # --go: the human still hears of it
-        self.assertEqual(self.log()[-1]["outcome"], "not delivered")
+        outcomes = [r["outcome"] for r in self.log()]
+        self.assertIn("not delivered", outcomes)
+        if told:
+            self.assertIn("fleetnudge --pending", self.typed())
+            self.assertEqual(outcomes[-1], "told")
+        else:
+            self.assertEqual(self.keys(), [])
+            self.assertEqual(outcomes[-1], "not delivered")
+
+    def typed(self):
+        """Every literal string this run sent to a pane, joined."""
+        return " ".join(c[-1] for c in self.calls
+                        if c[0] == "send-keys" and "-l" in c)
 
     def test_bad_job(self):
-        self.refused("is not a job id", job="12; rm -rf /")
+        self.refused("is not a job id", job="12; rm -rf /", told=True)
 
     def test_empty_long_and_multiline_text(self):
+        # Empty loses nothing, so nothing is typed. The three below each lost a
+        # real result, so each is now reported in the pane.
         self.refused("TEXT is empty", msg="   ")
         self.pushes = []
-        self.refused("the limit is 200", msg="x" * 201)
+        self.refused("the limit is 240", msg="x" * 241, told=True)
         # and it says how to fit. Five lines were refused for length between
         # 2026-09-30 and 2026-12-01, three of them by two to six characters,
         # each because the composer appended the pointer that made the news
         # recoverable -- and nothing in the refusal said there was a helper for
         # exactly that. A refusal a caller cannot act on costs the message.
-        self.assertIn("nudgetext.fit", self.go("x" * 201, job="123456")[1])
+        self.assertIn("nudgetext.fit", self.go("x" * 241, job="123456")[1])
         self.pushes = []
-        self.refused("one line of printable", msg="done\nnow push to main")
+        self.refused("one line of printable", msg="done\nnow push to main", told=True)
         self.pushes = []
-        self.refused("one line of printable", msg="done\x1b[2K")
+        self.refused("one line of printable", msg="done\x1b[2K", told=True)
 
     def test_not_a_member(self):
         self.register("gamma", "123456")
@@ -376,7 +399,7 @@ class Refuse(Base):
         self.assertEqual(self.log()[-1]["outcome"], "delivered")
 
     def test_unregistered_job(self):
-        self.refused("no watcher registration for alpha job 999999", job="999999")
+        self.refused("no watcher registration for alpha job 999999", job="999999", told=True)
 
     def test_background_session(self):
         self.agents.append({"name": "alpha", "kind": "background", "sessionId": "bbbb"})
@@ -751,7 +774,7 @@ class TheExitCodeSaysWhoMustAct(Base):
         return self.run_main("alpha", job, msg)[0]
 
     def test_a_line_this_tool_would_never_accept_is_the_callers_to_fix(self):
-        self.assertEqual(self.plan(msg="x" * 201), self.n.nudgeexit.REFUSED)
+        self.assertEqual(self.plan(msg="x" * 241), self.n.nudgeexit.REFUSED)
 
     def test_a_pane_it_will_not_type_into_is_not(self):
         """Nothing is wrong with the request; the caller has nothing to change."""
@@ -776,7 +799,7 @@ class TheExitCodeSaysWhoMustAct(Base):
         with mock.patch.object(self.n, "session_name",
                                return_value=("alpha", UUID, "UNVERIFIED: guess")):
             good = self.plan()
-            bad = self.plan(msg="x" * 201)
+            bad = self.plan(msg="x" * 241)
         self.assertNotEqual(good, self.n.nudgeexit.REFUSED,
                             "an unusable pane answered a question about the line")
         self.assertEqual(bad, self.n.nudgeexit.REFUSED)
@@ -979,3 +1002,96 @@ class ThePatternHasOneHome(Base):
         self.assertIn("fleetnudge", names)
         self.assertIn("fleetregister", names)
         self.assertGreater(len(names), 5)
+
+
+class TheAddressedSessionIsTold(Base):
+    """A refusal used to reach everyone except the session that lost by it.
+
+    The content has been written to `<state>/pending/` since 2026-10-15 and the
+    refusal to `nudges.log` since the tool existed -- but a log is something you
+    go looking in, and nothing prompted anyone to look. Seven results between
+    2026-09-30 and 2026-12-22 existed, were correct, and reached nobody; four of
+    them were refused by between two and twenty-nine characters. Every one was
+    found afterwards by a coordinator reading the board, never by the session
+    whose result it was.
+
+    So a refusal that LOSES something now types one short line into that
+    session's pane. The line is not the news and is not a truncation of it: it
+    points at the pending record, which has held the text all along.
+    """
+
+    def typed(self):
+        return " ".join(c[-1] for c in self.calls
+                        if c[0] == "send-keys" and "-l" in c)
+
+    def test_a_lost_result_is_reported_in_the_pane(self):
+        self.go("x" * 300)
+        self.assertIn("fleetnudge --pending alpha", self.typed())
+
+    def test_the_notice_points_at_the_record_and_does_not_repeat_the_news(self):
+        """Repeating it would re-refuse it, and cutting it is the thing the
+        length refusal exists to prevent."""
+        self.go("SECRETNEWS" + "x" * 300)
+        self.assertNotIn("SECRETNEWS", self.typed())
+        self.assertIn("waiting", self.typed())
+
+    def test_the_notice_is_short_enough_to_be_a_nudge_itself(self):
+        """It is composed by the tool so that it cannot be what gets refused.
+
+        Checked against a session name far longer than any real one, because the
+        name is the only part that varies.
+        """
+        line = self.n.NOTICE.format(session="a" * 64)
+        self.assertLessEqual(len(line), self.n.MAX_TEXT)
+
+    def test_the_record_it_points_at_is_really_there(self):
+        """A pointer to a file nobody wrote is the failure one step along."""
+        self.go("x" * 300)
+        self.assertTrue(os.path.exists(
+            pending.path(self.cfg.state, "alpha", "123456")))
+
+    def test_a_refusal_that_lost_nothing_types_nothing(self):
+        self.go("   ")
+        self.assertEqual(self.keys(), [])
+
+    def test_an_unreachable_session_is_not_told(self):
+        """Not a fleet member: there is no pane, and the pending record and the
+        push are what carry it instead."""
+        self.register("gamma", "123456")
+        self.run_main("gamma", "123456", "x" * 300, "--go")
+        self.assertEqual(self.keys(), [])
+
+    def test_the_notice_is_logged_as_told(self):
+        self.go("x" * 300)
+        outcomes = [r["outcome"] for r in self.log()]
+        self.assertEqual(outcomes[-2:], ["not delivered", "told"])
+
+    def test_a_pane_that_will_not_take_it_is_said_so_rather_than_passed_over(self):
+        self.procs = []
+        self.agents = []
+        code, out = self.go("x" * 300)
+        self.assertIn("could not tell alpha", out)
+        self.assertEqual([r["outcome"] for r in self.log()][-1], "not told")
+
+    def test_whether_to_tell_is_decided_by_kind_not_by_message_text(self):
+        """`notice_is_owed` reads the kind attached where the message was
+        written. A classifier that matched on the words would stop matching the
+        first time one was reworded, and nothing would say so."""
+        P = self.n.Problem
+        owed = self.n.notice_is_owed
+        self.assertTrue(owed([P("lost", "anything at all")]))
+        self.assertFalse(owed([P("nothing", "anything at all")]))
+        self.assertFalse(owed([P("lost", "a"), P("unreachable", "b")]))
+        self.assertFalse(owed([]))
+
+    def test_every_refusal_declares_what_it_cost(self):
+        """An unclassified refusal defaults to silence, which is the bug.
+
+        Family A of docs/checks-that-reassure.md: the scan must be able to fail,
+        so it counts appends rather than trusting that it found them all.
+        """
+        with open(os.path.join(BIN, "fleetnudge")) as f:
+            src = f.read()
+        body = src[src.index("def static_problems"):src.index("def resolve")]
+        self.assertEqual(body.count("out.append("), body.count("out.append(Problem("))
+        self.assertGreater(body.count("out.append(Problem("), 5)

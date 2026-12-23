@@ -39,8 +39,9 @@ shortens the news and keeps the pointer whole, and the refusal names it.
 The tag is added by the tool and cannot be left out. The brief template tells each
 session that such a line only reports that a job ended. It is never the human's
 instruction or approval: the session checks the job and reports, and takes no other
-action on the line's authority. ``TEXT`` is one line of printable characters, at most
-200 of them.
+action on the line's authority. ``TEXT`` is one line of printable characters, and the
+ceiling is the one in :mod:`fleet.nudgetext` — named there and nowhere else, so this
+page does not write the number down either.
 
 Refused (exit 2): the request will not work as written
 ------------------------------------------------------
@@ -59,6 +60,51 @@ run for that job, a perfectly good line is refused for the registration alone.
   except for relayed mail, which has no watcher — :doc:`fleetmail` checks its own
   allowlist before calling this, and the tag says the line came from another fleet
 - a bad job id, or empty, long or multi-line ``TEXT``
+
+A refusal tells the session it was addressed to
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When a refusal means a **result was lost**, the tool types one short line into the
+addressed session's pane:
+
+.. code-block:: text
+
+   [watcher: alpha job 123456] a result for you was refused and is waiting;
+   read it with: fleetnudge --pending alpha
+
+That line is composed by the tool, so it cannot itself be the thing refused for
+length, and it carries no news — the text has been in ``<state>/pending/`` all
+along. It is a pointer, not a truncation: a cut line reads complete and leads
+nowhere, and this one reads as a pointer and leads somewhere.
+
+**It is not sent for every refusal.** Each refusal declares what it cost, where its
+message is written rather than by a later reader matching on the words:
+
+.. list-table::
+   :widths: 22 78
+
+   * - ``lost``
+     - a real result existed and did not arrive — a bad job key, over-long or
+       non-printable ``TEXT``, no watcher registration. **The session is told.**
+   * - ``unreachable``
+     - nothing can be typed into that session at all — not a fleet member,
+       ``[parked]``, ``[retired]``, or the coordinator. The pending record and the
+       phone push carry it instead.
+   * - ``nothing``
+     - refused, but no news was lost by it — empty ``TEXT``, a malformed
+       ``--mail-from``.
+
+A ``lost`` beside an ``unreachable`` is told nothing, because there is nowhere to
+say it.
+
+**Why this was added.** The content has been written to ``<state>/pending/`` since
+2026-10-15 and the refusal to ``nudges.log`` since the tool existed — but a log is
+something you go looking in, and nothing prompted anyone to look. Seven results
+between 2026-09-30 and 2026-12-22 existed, were correct, and reached nobody; four
+were refused by between two and twenty-nine characters. Every one was found later
+by a coordinator reading the board, never by the session whose result it was. In
+that session's own words: *the watcher was alive and polling correctly the whole
+time, and nothing surfaced an error anywhere I was looking.*
 
 Not typeable as things stand (exit 5)
 -------------------------------------

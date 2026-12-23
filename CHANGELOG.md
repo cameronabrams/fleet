@@ -30,6 +30,53 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+### Added
+
+- **A refusal now tells the session it was addressed to.** When a nudge is
+  refused for a reason that LOST a result -- a bad job key, over-long or
+  non-printable `TEXT`, no watcher registration -- `fleetnudge` types one short
+  line into that session's pane pointing at the pending record. The line is
+  composed by the tool, so it cannot itself be refused for length, and it carries
+  no news: the text has been in `<state>/pending/` since 2026-10-15. It is a
+  pointer, not a truncation.
+
+  The content and the refusal were both already on disk. What was missing was
+  anything that made somebody look: a log is something you go looking in. Seven
+  results between 2026-09-30 and 2026-12-22 existed, were correct, and reached
+  nobody, and every one was found afterwards by a coordinator reading the board
+  rather than by the session whose result it was.
+
+  Each refusal now declares what it cost -- `lost`, `unreachable`, `nothing` --
+  **where its message is written**, rather than being classified later by
+  matching on the words. A classifier that reads its own error strings stops
+  matching the first time one is reworded, and nothing says so. A `lost` beside
+  an `unreachable` is told nothing, because there is nowhere to say it.
+
+### Changed
+
+- **`fleet.nudgetext.MAX_TEXT` raised from 200 to 240**, from the log rather than
+  from taste. Across 305 distinct nudges ever sent on this fleet: 243 (80%) were
+  under 160 characters and never came near the ceiling; 29 landed on exactly
+  `SAFE`, which is `fit` cutting them; 6 were refused outright, at 202, 202, 206,
+  229, 937 and 1327 characters. Four of those six were real results lost by
+  between two and twenty-nine characters. The other two are composition failures
+  no ceiling should accommodate -- which is the argument for moving it a little
+  rather than a lot. 240 admits all four and still refuses both.
+
+### Fixed
+
+- **A guard that pinned the number it was written beside.** The check that no
+  tool writes the nudge ceiling down itself forbade the literals `"= 200"` and
+  `"limit is 200"`. The day the ceiling moved it would have gone on passing while
+  permitting a fresh copy of 240 in either tool. The forbidden strings are now
+  built from `MAX_TEXT`. A guard pinned to a value the code no longer uses is the
+  quietest of the checks that reassure, because it keeps passing for the whole
+  time it is useless.
+
+- `bin/fleetnudge`'s usage text no longer writes the ceiling down either; it
+  names `fleet.nudgetext` instead. Nor does `docs/source/tools/fleetnudge.rst`.
+
+
 ## [0.21.0] - 2026-12-22
 
 ### Fixed
