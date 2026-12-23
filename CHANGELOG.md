@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-23
+
 ### Fixed
 
 - **`fleetboard` under a systemd user unit reported every session's state,
