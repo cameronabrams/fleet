@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-23
+
 ### Fixed
 
 - **`scripts/release.sh` could hang forever on any of its four calls to
