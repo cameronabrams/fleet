@@ -34,6 +34,8 @@ them.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-23
+
 ### Changed
 
 - `fleetserve` now draws the **compact** roster by default, and takes
