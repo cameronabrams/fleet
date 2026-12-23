@@ -30,6 +30,8 @@ entries and makes you confirm the bump against this list.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-23
+
 ### Added
 
 - **A refusal now tells the session it was addressed to.** When a nudge is
